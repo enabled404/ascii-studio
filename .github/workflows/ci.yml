@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check and production build
+        run: npm run build
+
+      - name: Verify CLI & MCP security guards
+        run: |
+          node bin/asciipro.js --version
+          node bin/asciipro.js banner "ASCII STUDIO" --border single
+          node bin/asciipro.js visual mandelbrot --cols 40 --rows 12
+          node bin/asciipro.js mockup phone-wallpaper
+          node -e '
+            import("./packages/mcp-server/index.js").then(async (m) => {
+              const tools = await m.processJsonRpcMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+              if (!tools?.result?.tools || tools.result.tools.length < 7) throw new Error("Missing MCP tools");
+
+              // Remote mode must block local filesystem reads
+              const lfi = await m.processJsonRpcMessage({
+                jsonrpc: "2.0", id: 2, method: "tools/call",
+                params: { name: "convert_image_to_ascii", arguments: { source: "/etc/passwd" } }
+              }, { allowLocalFiles: false });
+              if (!lfi.error) throw new Error("LFI check failed");
+
+              // Remote mode must block SSRF loopback / metadata URLs
+              const ssrf = await m.processJsonRpcMessage({
+                jsonrpc: "2.0", id: 3, method: "tools/call",
+                params: { name: "convert_image_to_ascii", arguments: { source: "http://169.254.169.254/latest/meta-data/" } }
+              }, { allowLocalFiles: false });
+              if (!ssrf.error) throw new Error("SSRF metadata check failed");
+
+              // Path traversal in animation slug must be rejected
+              const trav = await m.processJsonRpcMessage({
+                jsonrpc: "2.0", id: 4, method: "tools/call",
+                params: { name: "get_animation_frames", arguments: { slug: "../../package" } }
+              }, { allowLocalFiles: false });
+              if (!trav.error) throw new Error("Slug path traversal check failed");
+
+              console.log("All CLI & MCP security assertions passed.");
+            });
+          '

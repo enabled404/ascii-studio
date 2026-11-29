@@ -3,14 +3,14 @@
 <div align="center">
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-asciipro.vercel.app-00f0ff?style=for-the-badge&logo=vercel&logoColor=white)](https://asciipro.vercel.app)
+[![CI](https://img.shields.io/github/actions/workflow/status/enabled404/ascii-studio/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/enabled404/ascii-studio/actions)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-18.3-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-5.4-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-brightgreen?style=for-the-badge)](LICENSE)
 
 **Next-generation browser-native ASCII art generator, video-to-ASCII converter, and creative coding studio.**
 
-[Explore Live Studio](https://asciipro.vercel.app) · [Report Bug](https://github.com/enabled404/ascii-studio/issues) · [Support Creator](https://saadkhalidhere.gumroad.com/l/tipjar)
+[Explore Live Studio](https://asciipro.vercel.app) · [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Support Creator](https://saadkhalidhere.gumroad.com/l/tipjar)
 
 </div>
 
@@ -44,7 +44,8 @@ Unlike traditional cloud converters, all computations—including 2D canvas tran
 | **"Visualize" Studio Suite** | Interactive multi-modal mockups & scientific visualizer | **12 Real-World Mockups**: Smartphone wallpaper, Museum frame, 12" Vinyl album, Cyberpunk billboard, 1984 CRT monitor, Hoodie, Coffee mug, Cassette tape, Laptop lid, Arcade cabinet, Magazine cover, Desk mat. Plus Oscilloscope, 3D Waterfall, Frequency Radar, Equalizer, Mandelbrot, Julia, Lorenz Chaos, Game of Life, 3D Parametric Meshes. Exports to GIF, WebP, Video, PNG, ANSI. |
 | **Model Context Protocol (MCP)** | Autonomous AI assistant connector (Remote HTTP/SSE & Stdio) | Compliant MCP server (`@asciipro/mcp-server`) with 7 tools and dynamic resources for Claude Desktop, Cursor, Antigravity, and Zed. Live endpoint: `https://asciipro.vercel.app/api/mcp`. |
 | **ASCII Studio CLI (`asciipro`)** | High-performance terminal CLI | Run `npx asciipro banner`, `npx asciipro convert`, `npx asciipro visual`, `npx asciipro mockup`, `npx asciipro play`, and `npx asciipro mcp` directly from the command line. |
-| **100% Client-Side Shield** | Absolute privacy & zero tracking | Zero backend dependencies. Works offline as a PWA, no telemetry, no tracking cookies, no accounts, and no watermarks. |
+| **Command Palette (`⌘K`)** | Instant keyboard workflow & preset manager | Fuzzy search across 106+ styles, 26+ recipes, saved user presets, and studio actions. Pin favorite styles (`★`) and export/import portable `.json` preset packs. |
+| **100% Client-Side Shield** | Hardened privacy & strict security headers | Zero media uploads, strict CSP (`script-src 'self'`), HSTS preload, SSRF-hardened remote MCP endpoint, and prototype-safe preset/export pipelines. See [SECURITY.md](SECURITY.md). |
 
 ---
 

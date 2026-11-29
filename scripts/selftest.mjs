@@ -48,18 +48,79 @@ try {
 
   // default view screenshot (sample renders as ASCII)
   await page.waitForTimeout(800)
+  const studioTopbarMetrics = await page.evaluate(() => {
+    const bar = document.querySelector('.topbar')
+    const gh = document.querySelector('.github-topbar-btn')
+    return {
+      height: Math.round(bar?.getBoundingClientRect().height || 999),
+      overflowX: bar ? bar.scrollWidth > bar.clientWidth + 2 : true,
+      ghRight: Math.round(gh?.getBoundingClientRect().right || 9999),
+      winW: window.innerWidth,
+    }
+  })
+  console.log('STUDIO TOPBAR METRICS:', JSON.stringify(studioTopbarMetrics))
+  if (studioTopbarMetrics.height > 68 || studioTopbarMetrics.overflowX || studioTopbarMetrics.ghRight > studioTopbarMetrics.winW) {
+    results.ok = false
+    errors.push(`Studio topbar clipped or wrapped: ${JSON.stringify(studioTopbarMetrics)}`)
+  }
   await page.screenshot({ path: 'scripts/shot-default.png' })
+
+  // test Command Palette (⌘K / trigger button)
+  await page.click('.cmd-trigger-btn')
+  await page.waitForTimeout(300)
+  const cmdPaletteOpen = await page.evaluate(() => {
+    const d = document.querySelector('dialog.cmd-palette-dialog')
+    return Boolean(d && d.open)
+  })
+  console.log('COMMAND PALETTE NATIVE DIALOG OPEN:', cmdPaletteOpen)
+  if (!cmdPaletteOpen) {
+    results.ok = false
+    errors.push('Command Palette native <dialog> did not open')
+  } else {
+    await page.fill('.cmd-palette-input', 'braille')
+    await page.waitForTimeout(200)
+    await page.screenshot({ path: 'scripts/shot-cmd-palette.png' })
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+  }
+
+  // test Style Category Filter Pills & Favorite Star Pinning
+  const firstFavBtn = page.locator('.mode-fav-btn').first()
+  await firstFavBtn.click({ force: true })
+  await page.waitForTimeout(200)
+  await page.click('.cat-pill >> text=Favs')
+  await page.waitForTimeout(200)
+  const favCount = await page.locator('.mode-thumb-wrap').count()
+  console.log('FAVORITE STYLES PINNED COUNT:', favCount)
+  if (favCount < 1) {
+    results.ok = false
+    errors.push('Style favorite pinning did not persist into Favs filter')
+  }
+  await page.click('.cat-pill >> text=All')
+  await page.waitForTimeout(200)
 
   // switch to Dither style via the style browser thumbnail and screenshot
   await page.click('.mode-thumb >> text=Dither')
   await page.waitForTimeout(600)
   await page.screenshot({ path: 'scripts/shot-dither.png' })
 
-  // apply the Game Boy recipe and screenshot
+  // apply the Game Boy recipe, test saving/deleting a custom preset, and screenshot
   await page.click('.tab >> text=Recipes')
   await page.click('.recipe-card >> text=Game Boy')
   await page.waitForTimeout(600)
   await page.screenshot({ path: 'scripts/shot-gameboy.png' })
+  await page.fill('input[aria-label="Custom preset name"]', 'My DMG Look')
+  await page.click('button:has-text("+ Save")')
+  await page.waitForTimeout(250)
+  const savedPresetVisible = await page.locator('.user-preset-apply:has-text("My DMG Look")').isVisible()
+  console.log('CUSTOM USER PRESET SAVED VISIBLE:', savedPresetVisible)
+  if (!savedPresetVisible) {
+    results.ok = false
+    errors.push('Custom user preset did not save')
+  } else {
+    await page.click('.user-preset-del')
+    await page.waitForTimeout(200)
+  }
 
   // banner generator
   await page.click('.tab >> text=Banner')
@@ -179,7 +240,40 @@ try {
   console.log('CLI VISUAL CHECK OK:', cliVisual.length > 50)
   const cliMockup = execSync('node bin/asciipro.js mockup phone-wallpaper', { encoding: 'utf8' })
   console.log('CLI MOCKUP CHECK OK:', cliMockup.includes('MOCKUP SCENE: PHONE-WALLPAPER'))
-  if (!cliVer.includes('3.1.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
+  if (!cliVer.includes('3.2.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
+
+  // MCP security regression assertions (LFI, SSRF, Path Traversal, Decompression Bomb, Injection)
+  const mcpMod = await import('../packages/mcp-server/index.js')
+  const lfiRes = await mcpMod.processJsonRpcMessage({
+    jsonrpc: '2.0', id: 101, method: 'tools/call',
+    params: { name: 'convert_image_to_ascii', arguments: { source: '/etc/passwd' } },
+  }, { allowLocalFiles: false })
+  const ssrfMetaRes = await mcpMod.processJsonRpcMessage({
+    jsonrpc: '2.0', id: 102, method: 'tools/call',
+    params: { name: 'convert_image_to_ascii', arguments: { source: 'http://169.254.169.254/latest/meta-data/' } },
+  }, { allowLocalFiles: false })
+  const ssrfLoopRes = await mcpMod.processJsonRpcMessage({
+    jsonrpc: '2.0', id: 103, method: 'tools/call',
+    params: { name: 'convert_image_to_ascii', arguments: { source: 'http://127.0.0.1:8080/secret.png' } },
+  }, { allowLocalFiles: false })
+  const slugTravRes = await mcpMod.processJsonRpcMessage({
+    jsonrpc: '2.0', id: 104, method: 'tools/call',
+    params: { name: 'get_animation_frames', arguments: { slug: '../../package' } },
+  }, { allowLocalFiles: false })
+  const sanitizedCode = mcpMod.exportDeveloperCode('HI', 'react', {
+    componentName: 'Bad;alert(1)',
+    bgColor: '#000;background:url(javascript:alert(1))',
+  })
+  const secOk = Boolean(
+    lfiRes.error && ssrfMetaRes.error && ssrfLoopRes.error && slugTravRes.error
+    && sanitizedCode.includes('export function AsciiArt')
+    && sanitizedCode.includes("backgroundColor: '#05050c'")
+  )
+  console.log('MCP SECURITY GUARDS OK:', secOk)
+  if (!secOk) {
+    results.ok = false
+    errors.push('One or more MCP security regression checks failed')
+  }
 
   // CLI error validation checks (must cleanly fail with exit code 1)
   let invalidPlayFailedCleanly = false
@@ -469,9 +563,15 @@ try {
     errors.push('Favicons or touch icons failed to serve with 200 status')
   }
 
-  // landing page sections
+  // landing page sections & single-row navbar check
   await page.goto(`${BASE}/`, { waitUntil: 'networkidle' })
-  await page.waitForTimeout(1200)
+  await page.waitForTimeout(1000)
+  const landingNavHeight = await page.evaluate(() => Math.round(document.querySelector('.landing-nav')?.getBoundingClientRect().height || 999))
+  console.log('LANDING NAVBAR HEIGHT (single-row target <= 68px):', landingNavHeight)
+  if (landingNavHeight > 68) {
+    results.ok = false
+    errors.push(`Landing navbar wrapped onto multiple rows (${landingNavHeight}px)`)
+  }
   const sections = await page.evaluate(() => ({
     hero: !!document.querySelector('.landing-hero'),
     hasBadHeroBadge: !!document.querySelector('.hero-badge'),
@@ -563,8 +663,14 @@ try {
   // mobile viewport smoke check
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForTimeout(800)
+  const mobileNavHeight = await page.evaluate(() => Math.round(document.querySelector('.landing-nav')?.getBoundingClientRect().height || 999))
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+  console.log('MOBILE NAVBAR HEIGHT (single-row target <= 68px):', mobileNavHeight)
   console.log('MOBILE horizontal overflow:', overflow)
+  if (mobileNavHeight > 68 || overflow) {
+    results.ok = false
+    errors.push(`Mobile layout issue: navHeight=${mobileNavHeight}px, overflow=${overflow}`)
+  }
   await page.screenshot({ path: 'scripts/shot-mobile.png' })
 
   console.log('PAGE ERRORS:', errors.length ? errors : 'none')
