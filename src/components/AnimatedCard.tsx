@@ -19,16 +19,49 @@ interface AnimatedCardProps {
 }
 
 export default function AnimatedCard({ meta, onOpenPlayer, onOpenInStudio, onToast }: AnimatedCardProps) {
+  const cardRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [isPlaying, setIsPlaying] = useState(false)
+  const [isSkipped, setIsSkipped] = useState(false)
   const isHoveredRef = useRef(false)
   const renderFnRef = useRef<RenderFrameFn | null>(null)
   const currentFrameRef = useRef<FrameData | null>(null)
   const loadedRef = useRef(false)
   const [copied, setCopied] = useState(false)
 
-  // Initialize renderer and draw initial frame
+  // Pause offscreen canvas rendering via contentvisibilityautostatechange (with IntersectionObserver fallback)
   useEffect(() => {
+    const el = cardRef.current
+    if (!el) return
+
+    const supportsContentVisibility =
+      typeof document !== 'undefined' && 'contentVisibility' in document.documentElement.style
+
+    if (supportsContentVisibility) {
+      const onStateChange = (e: Event) => {
+        const skipped = Boolean((e as Event & { skipped?: boolean }).skipped)
+        setIsSkipped(skipped)
+        if (skipped) setIsPlaying(false)
+      }
+      el.addEventListener('contentvisibilityautostatechange', onStateChange)
+      return () => el.removeEventListener('contentvisibilityautostatechange', onStateChange)
+    }
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries[0]?.isIntersecting ?? true
+        setIsSkipped(!visible)
+        if (!visible) setIsPlaying(false)
+      },
+      { rootMargin: '200px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [])
+
+  // Initialize renderer and draw initial frame lazily once not skipped
+  useEffect(() => {
+    if (isSkipped || loadedRef.current) return
     let active = true
     void (async () => {
       try {
@@ -48,11 +81,11 @@ export default function AnimatedCard({ meta, onOpenPlayer, onOpenInStudio, onToa
     return () => {
       active = false
     }
-  }, [meta])
+  }, [meta, isSkipped])
 
-  // Playback loop when hovering or toggled playing
+  // Playback loop when hovering or toggled playing (automatically paused when offscreen/skipped)
   useEffect(() => {
-    if (!isPlaying) return
+    if (!isPlaying || isSkipped) return
     let raf = 0
     let lastT = performance.now()
     let elapsed = 0
@@ -73,7 +106,7 @@ export default function AnimatedCard({ meta, onOpenPlayer, onOpenInStudio, onToa
 
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [isPlaying, meta])
+  }, [isPlaying, isSkipped, meta])
 
   const handleMouseEnter = () => {
     isHoveredRef.current = true
@@ -112,6 +145,7 @@ export default function AnimatedCard({ meta, onOpenPlayer, onOpenInStudio, onToa
 
   return (
     <div
+      ref={cardRef}
       className={`animated-art-card ${isPlaying ? 'playing' : ''}`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}

@@ -2,17 +2,18 @@
 // creations gallery, styles showcase, how-to guide, effects showcase, recipes gallery,
 // usecases, FAQ, and a footer with tool links. Fully semantic HTML5 & accessible.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { sampleGrid } from '../engine/image'
 import { renderGrid, sampleDims } from '../engine/render'
 import { applyEffects } from '../engine/effects'
 import { cloneSettings, DEFAULT_SETTINGS, type FxId, type ModeId, type Settings } from '../types'
 import { FX_DEFS, MODES, RECIPES } from '../catalog'
 import { SAMPLES } from '../samples'
-import DisclaimersModal from './DisclaimersModal'
 import { NATIVE_PIECES, type AnimatedPieceMeta } from '../engine/animatedArt'
 import AnimatedCard from './AnimatedCard'
-import AnimatedPlayerModal from './AnimatedPlayerModal'
+
+const DisclaimersModal = lazy(() => import('./DisclaimersModal'))
+const AnimatedPlayerModal = lazy(() => import('./AnimatedPlayerModal'))
 
 const HERO_MODES: { id: ModeId; label: string }[] = [
   { id: 'characters', label: 'Characters' },
@@ -111,38 +112,65 @@ interface MiniProps {
 
 function MiniCanvas({ sampleId, mode, cols = 72, fxJson = '{}', ditherPalette, ditherAlgo, className, ariaLabel }: MiniProps) {
   const ref = useRef<HTMLCanvasElement>(null)
+  const drawnRef = useRef(false)
+
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const sample = SAMPLES.find((x) => x.id === sampleId) ?? SAMPLES[0]
-    const src = sample.make()
-    const s: Settings = cloneSettings(DEFAULT_SETTINGS)
-    s.mode = mode
-    s.cols = cols
-    s.saturation = 130
-    s.contrast = 108
-    if (ditherPalette) s.ditherPalette = ditherPalette as Settings['ditherPalette']
-    if (ditherAlgo) s.ditherAlgo = ditherAlgo as Settings['ditherAlgo']
-    try {
-      const fx = JSON.parse(fxJson) as Partial<Record<FxId, { enabled: boolean; intensity: number }>>
-      for (const [k, v] of Object.entries(fx)) {
-        s.fx[k as FxId] = { ...s.fx[k as FxId], ...v }
+    drawnRef.current = false
+
+    const draw = () => {
+      if (drawnRef.current || !ref.current) return
+      drawnRef.current = true
+      const sample = SAMPLES.find((x) => x.id === sampleId) ?? SAMPLES[0]
+      const src = sample.make()
+      const s: Settings = cloneSettings(DEFAULT_SETTINGS)
+      s.mode = mode
+      s.cols = cols
+      s.saturation = 130
+      s.contrast = 108
+      if (ditherPalette) s.ditherPalette = ditherPalette as Settings['ditherPalette']
+      if (ditherAlgo) s.ditherAlgo = ditherAlgo as Settings['ditherAlgo']
+      try {
+        const fx = JSON.parse(fxJson) as Partial<Record<FxId, { enabled: boolean; intensity: number }>>
+        for (const [k, v] of Object.entries(fx)) {
+          s.fx[k as FxId] = { ...s.fx[k as FxId], ...v }
+        }
+      } catch {
+        // ignore bad fx json
       }
-    } catch {
-      // ignore bad fx json
+      const aspect = src.width / src.height
+      const dims = sampleDims(s.cols, aspect, mode)
+      const grid = sampleGrid(src, src.width, src.height, dims.cols, dims.rows, {
+        brightness: s.brightness, contrast: s.contrast, saturation: s.saturation,
+        gamma: s.gamma, invert: false,
+      }, null, 0.6)
+      renderGrid(ref.current, grid, s, { time: 0, seed: s.glitchSeed, src })
+      applyEffects(ref.current, s, 0)
     }
-    const aspect = src.width / src.height
-    const dims = sampleDims(s.cols, aspect, mode)
-    const grid = sampleGrid(src, src.width, src.height, dims.cols, dims.rows, {
-      brightness: s.brightness, contrast: s.contrast, saturation: s.saturation,
-      gamma: s.gamma, invert: false,
-    }, null, 0.6)
-    renderGrid(el, grid, s, { time: 0, seed: s.glitchSeed, src })
-    applyEffects(el, s, 0)
+
+    if (typeof IntersectionObserver === 'undefined') {
+      draw()
+      return
+    }
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          draw()
+          io.disconnect()
+        }
+      },
+      { rootMargin: '260px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
   }, [sampleId, mode, cols, fxJson, ditherPalette, ditherAlgo])
   return (
     <canvas
       ref={ref}
+      width={480}
+      height={320}
       className={className}
       role="img"
       aria-label={ariaLabel ?? `${mode} ASCII art render`}
@@ -189,6 +217,7 @@ export default function Landing({
   const [mode, setMode] = useState<ModeId>('characters')
   const [pos, setPos] = useState(50)
   const [dragging, setDragging] = useState(false)
+  const [fileDragOver, setFileDragOver] = useState(false)
   const [showDisclaimers, setShowDisclaimers] = useState(false)
   const [disclaimersTarget, setDisclaimersTarget] = useState<string | null>(null)
   const [landingModalPiece, setLandingModalPiece] = useState<AnimatedPieceMeta | null>(null)
@@ -270,41 +299,47 @@ export default function Landing({
   const featuredRecipes = RECIPES.slice(0, 8)
 
   return (
-    <div className="landing">
+    <div
+      className={`landing ${fileDragOver ? 'file-drag-over' : ''}`}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+          e.preventDefault()
+          setFileDragOver(true)
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setFileDragOver(false)
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        setFileDragOver(false)
+        const f = e.dataTransfer?.files?.[0]
+        if (f && (f.type.startsWith('image/') || f.type.startsWith('video/'))) {
+          onOpenWithFile(f)
+        }
+      }}
+    >
+      {fileDragOver && (
+        <div className="landing-drop-overlay" aria-live="polite">
+          <div className="landing-drop-card">
+            <span>▓▒░</span>
+            <strong>Drop image or video to launch Studio</strong>
+            <small>100% local · zero server upload</small>
+          </div>
+        </div>
+      )}
       <a href="#hero-main" className="skip-link">Skip to main content</a>
-      <header className="landing-nav" role="banner">
-        <span className="logo">▓▒░ ASCII STUDIO</span>
-        <span className="landing-nav-tag">Free · Local · No signup · No watermark</span>
-        <nav className="landing-links" aria-label="Main Navigation">
-          <a href="#animations">Animations (750+)</a>
+      <header className="landing-nav">
+        <a href="#hero-main" className="logo landing-logo-link" aria-label="ASCII Studio Home">
+          ▓▒░ ASCII STUDIO
+        </a>
+        <nav className="landing-links" aria-label="Primary">
+          <a href="#animations">Animations</a>
           <a href="#gallery">Creations</a>
           <a href="#styles">Styles</a>
-          <a href="#howto">How It Works</a>
-          <a href="#recipes">Recipes</a>
+          <a href="#visualize">Visualize</a>
+          <a href="#mcp">MCP</a>
           <a href="#faq">FAQ</a>
-          <a
-            href="https://github.com/enabled404/ascii-studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="author-pill"
-            title="View ASCII Studio Repository on GitHub"
-            aria-label="ASCII Studio GitHub Repository"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ verticalAlign: 'middle', marginRight: '4px' }}>
-              <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-            </svg>
-            GitHub
-          </a>
-          <a
-            href="https://github.com/enabled404"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="author-pill"
-            title="Engineered by Saad Khalid (@saadkhalidhere)"
-            aria-label="Engineered by Saad Khalid (@saadkhalidhere) on GitHub"
-          >
-            By @saadkhalidhere
-          </a>
         </nav>
         <div className="landing-nav-actions">
           <a
@@ -313,33 +348,33 @@ export default function Landing({
             rel="noopener noreferrer"
             className="github-nav-pill"
             title="Star & Fork ASCII Studio on GitHub"
-            aria-label="Star ASCII Studio on GitHub"
+            aria-label="GitHub Repository"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ verticalAlign: 'middle' }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
             </svg>
-            <span>★ GitHub</span>
+            <span>GitHub</span>
           </a>
           <a
             href="https://saadkhalidhere.gumroad.com/l/tipjar"
             target="_blank"
             rel="noopener noreferrer"
-            className="tipjar-pill"
+            className="tipjar-pill landing-support-pill"
             title="Support Saad Khalid's work on Gumroad"
             aria-label="Support Saad Khalid on Gumroad"
           >
-            ☕ Support
+            ☕ <span>Support</span>
           </a>
           <button
             type="button"
-            className="btn small highlight-btn"
+            className="btn small highlight-btn landing-anim-btn"
             onClick={onOpenAnimations || onOpenStudio}
             title="Browse 750+ live Animated ASCII Art pieces"
             aria-label="Browse 750+ Animated ASCII Art Library"
           >
-            🎬 Animations (750+)
+            🎬 750+ Art
           </button>
-          <button className="btn primary" onClick={onOpenStudio} aria-label="Open Studio workspace">
+          <button type="button" className="btn primary small landing-open-btn" onClick={onOpenStudio} aria-label="Open Studio workspace">
             Open Studio
           </button>
         </div>
@@ -464,7 +499,7 @@ export default function Landing({
         </div>
       </main>
 
-      <section className="landing-section" id="gallery" aria-labelledby="heading-gallery">
+      <section className="landing-section landing-section-deferred" id="gallery" aria-labelledby="heading-gallery">
         <h2 id="heading-gallery">ASCII Art Gallery &amp; Community Creations</h2>
         <p className="section-sub">Made in the studio, from the built-in samples. Tap any tile to open it and keep editing.</p>
         <div className="gallery-grid">
@@ -482,7 +517,7 @@ export default function Landing({
         </div>
       </section>
 
-      <section className="landing-section" id="animations" aria-labelledby="heading-animations">
+      <section className="landing-section landing-section-deferred" id="animations" aria-labelledby="heading-animations">
         <h2 id="heading-animations">🎬 Animated ASCII Art Library &amp; 60 FPS Player</h2>
         <p className="section-sub">
           Explore over 750+ live animated ASCII art pieces: 3D Math (Donut, Cube, Torus Knot), Retro Gaming &amp; Memes
@@ -519,7 +554,7 @@ export default function Landing({
         </div>
       </section>
 
-      <section className="landing-section" id="styles" aria-labelledby="heading-styles">
+      <section className="landing-section landing-section-deferred" id="styles" aria-labelledby="heading-styles">
         <h2 id="heading-styles">{MODES.length} Visual Styles &amp; ASCII Character Sets</h2>
         <p className="section-sub">ASCII, Braille, pixel, print, geometric, glass, glitch, light, material, blur, and distort. A few favourites below — the rest are waiting in the studio.</p>
         <div className="showcase-grid">
@@ -560,7 +595,7 @@ export default function Landing({
         </div>
       </section>
 
-      <section className="landing-section" id="effects" aria-labelledby="heading-effects">
+      <section className="landing-section landing-section-deferred" id="effects" aria-labelledby="heading-effects">
         <h2 id="heading-effects">Post-Processing CRT Shaders &amp; 3D Lighting</h2>
         <p className="section-sub">Stack up to {FX_DEFS.length} effects with individual intensity controls. Same photo, four finishes.</p>
         <div className="effects-grid">
@@ -592,10 +627,10 @@ export default function Landing({
         </div>
       </section>
 
-      <section className="landing-section" id="visualize" aria-labelledby="heading-visualize">
+      <section className="landing-section landing-section-deferred" id="visualize" aria-labelledby="heading-visualize">
         <h2 id="heading-visualize">🔮 Interactive Multi-Modal Visualize Studio &amp; Scientific Simulations</h2>
         <p className="section-sub">
-          A dedicated visualizer suite engineered 10 steps beyond conventional tools: real-time audio oscilloscope,
+          A dedicated multi-modal creative and scientific suite: 12 photorealistic scene mockups, real-time audio oscilloscope,
           3D acoustic waterfall, circular frequency radar, 32-band peak equalizer, Mandelbrot &amp; Julia fractals, 3D Lorenz attractor chaos dynamics,
           Conway&rsquo;s Game of Life cellular automata, and 3D parametric surface meshes.
         </p>
@@ -663,13 +698,13 @@ export default function Landing({
           </article>
           <article className="howto-card">
             <span className="howto-step" aria-hidden="true">3</span>
-            <h3>NPX Executable (`npx asciipro`)</h3>
+            <h3>NPX Executable (<code>npx asciipro</code>)</h3>
             <p>Zero-install instant execution for terminal banners, animated playback, batch image conversion, or starting the MCP server.</p>
           </article>
           <article className="howto-card">
             <span className="howto-step" aria-hidden="true">4</span>
-            <h3>6 Tools &amp; 3 Live Resources</h3>
-            <p>Compliant JSON-RPC 2.0 stdio server with full JSON schema validation and zero external runtime dependencies.</p>
+            <h3>7 Tools &amp; 3 Live Resources</h3>
+            <p>Compliant JSON-RPC 2.0 remote HTTP/SSE and stdio server with strict input validation and zero external runtime dependencies.</p>
           </article>
         </div>
         <div style={{ textAlign: 'center', marginTop: '28px' }}>
@@ -717,7 +752,7 @@ export default function Landing({
         </button>
       </section>
 
-      <footer className="landing-footer" role="contentinfo">
+      <footer className="landing-footer">
         <div className="footer-cols">
           <div>
             <span className="logo">▓▒░ ASCII STUDIO</span>
@@ -869,22 +904,26 @@ export default function Landing({
           </div>
         </div>
       </footer>
-      <DisclaimersModal open={showDisclaimers} onClose={() => setShowDisclaimers(false)} targetSection={disclaimersTarget} />
-      {landingModalPiece && (
-        <AnimatedPlayerModal
-          meta={landingModalPiece}
-          onClose={() => setLandingModalPiece(null)}
-          onOpenInStudio={(m) => {
-            setLandingModalPiece(null)
-            if (onOpenWithPiece) onOpenWithPiece(m)
-            else onOpenStudio()
-          }}
-          onToast={(msg) => {
-            setLandingToast(msg)
-            setTimeout(() => setLandingToast(''), 3000)
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showDisclaimers && (
+          <DisclaimersModal open={showDisclaimers} onClose={() => setShowDisclaimers(false)} targetSection={disclaimersTarget} />
+        )}
+        {landingModalPiece && (
+          <AnimatedPlayerModal
+            meta={landingModalPiece}
+            onClose={() => setLandingModalPiece(null)}
+            onOpenInStudio={(m) => {
+              setLandingModalPiece(null)
+              if (onOpenWithPiece) onOpenWithPiece(m)
+              else onOpenStudio()
+            }}
+            onToast={(msg) => {
+              setLandingToast(msg)
+              setTimeout(() => setLandingToast(''), 3000)
+            }}
+          />
+        )}
+      </Suspense>
       {landingToast && (
         <div className="toast" role="status" aria-live="polite">
           {landingToast}

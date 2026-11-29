@@ -2,7 +2,8 @@
 // Details 100% client-side privacy, user commercial ownership, fair use warranty,
 // ephemeral hardware permissions, and complete limitation of liability.
 
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
+import NativeDialog from './NativeDialog'
 
 export interface DisclaimersModalProps {
   open: boolean
@@ -11,26 +12,6 @@ export interface DisclaimersModalProps {
 }
 
 export default function DisclaimersModal({ open, onClose, targetSection }: DisclaimersModalProps) {
-  const closeBtnRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    closeBtnRef.current?.focus()
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        handleClose()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.body.style.overflow = prevOverflow
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [open])
-
   useEffect(() => {
     if (!open || !targetSection) return
     const timer = setTimeout(() => {
@@ -54,27 +35,22 @@ export default function DisclaimersModal({ open, onClose, targetSection }: Discl
     onClose()
   }
 
-  if (!open) return null
-
   return (
-    <div
+    <NativeDialog
+      open={open}
+      onClose={handleClose}
+      ariaLabelledBy="disclaimers-title"
       className="disclaimers-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="disclaimers-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose()
-      }}
     >
       <div className="modal-inner">
         <header className="disclaimers-header">
           <div className="disclaimers-header-text">
             <span className="disclaimer-badge security">Certified Safe &amp; Private</span>
-            <h3 id="disclaimers-title">Legal, Security &amp; Privacy Disclaimers</h3>
+            <h1 id="disclaimers-title">Legal, Security &amp; Privacy Disclaimers</h1>
           </div>
           <button
-            ref={closeBtnRef}
             type="button"
+            autoFocus
             className="btn icon-btn disclaimers-close-btn"
             onClick={handleClose}
             aria-label="Close legal and privacy disclaimers modal"
@@ -225,6 +201,6 @@ export default function DisclaimersModal({ open, onClose, targetSection }: Discl
           </button>
         </footer>
       </div>
-    </div>
+    </NativeDialog>
   )
 }

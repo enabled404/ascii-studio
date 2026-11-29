@@ -1,7 +1,7 @@
 // ASCII Studio v3 — main app. Free, local, no-signup image/video to ASCII studio.
 // Original UI and wiring code written for this project.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Grid } from './engine/image'
 import { sampleGrid, applyLightingToGrid, generateProceduralCanvas, calibrateCharsetDensity } from './engine/image'
 import { renderGrid, sampleDims, textArt, WARP_MODES, isTextMode, resetPhysicsParticles, renderTextLayers } from './engine/render'
@@ -21,13 +21,9 @@ import {
 } from './types'
 import { SAMPLES } from './samples'
 import { ColorInput, Section, Select, Slider, Toggle } from './components/Controls'
-import BannerPanel from './components/Banner'
-import ToolsPanel from './components/Tools'
 import Landing from './components/Landing'
-import DisclaimersModal from './components/DisclaimersModal'
+import NativeDialog from './components/NativeDialog'
 import { audioEngine, type AudioMetrics } from './engine/audio'
-import AnimatedLibrary from './components/AnimatedLibrary'
-import AnimatedPlayerModal from './components/AnimatedPlayerModal'
 import {
   type AnimatedPieceMeta,
   type RenderFrameFn,
@@ -38,9 +34,52 @@ import {
   exportAnimatedPieceWebP,
   exportAnimatedPieceFramesZip,
 } from './engine/animatedArt'
-import VisualizerStudio from './components/VisualizerStudio'
-import McpModal from './components/McpModal'
 import { DEFAULT_VISUALIZER_CONFIG, renderVisualizerToText } from './engine/visualizer'
+
+const BannerPanel = lazy(() => import('./components/Banner'))
+const ToolsPanel = lazy(() => import('./components/Tools'))
+const DisclaimersModal = lazy(() => import('./components/DisclaimersModal'))
+const AnimatedLibrary = lazy(() => import('./components/AnimatedLibrary'))
+const AnimatedPlayerModal = lazy(() => import('./components/AnimatedPlayerModal'))
+const VisualizerStudio = lazy(() => import('./components/VisualizerStudio'))
+const McpModal = lazy(() => import('./components/McpModal'))
+const CommandPalette = lazy(() => import('./components/CommandPalette'))
+
+interface SavedUserPreset {
+  id: string
+  name: string
+  createdAt: number
+  settings: Settings
+}
+
+const STORAGE_FAVS_KEY = 'ascii-studio:favorites:v1'
+const STORAGE_PRESETS_KEY = 'ascii-studio:presets:v1'
+
+function loadStoredFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_FAVS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function loadStoredPresets(): SavedUserPreset[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PRESETS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (p): p is SavedUserPreset =>
+        Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && p.settings && typeof p.settings === 'object'),
+    )
+  } catch {
+    return []
+  }
+}
 
 type SourceKind = 'sample' | 'image' | 'video' | 'webcam' | 'animation'
 type Tab = 'tune' | 'lighting' | 'effects' | 'recipes' | 'layers' | 'export' | 'banner' | 'tools' | 'visualize'
@@ -56,21 +95,22 @@ function fitDims(w: number, h: number, maxW = 960): [number, number] {
   return [maxW, Math.max(1, Math.round((h * maxW) / w))]
 }
 
-/** Lazy-rendered style thumbnail: draws the Tropical Bloom sample at 36 cols
- *  the first time it scrolls into view. */
-function ModeThumb({ mode, label, isNew, active, onClick }: {
+/** Lazy-rendered style thumbnail: draws the cached Tropical Bloom sample at 36 cols
+ *  the first time it scrolls into view, with accessible sibling favorite toggle. */
+function ModeThumb({ mode, label, active, starred, onToggleFavorite, onClick }: {
   mode: ModeId
   label: string
-  isNew?: boolean
   active: boolean
+  starred: boolean
+  onToggleFavorite: () => void
   onClick: () => void
 }) {
-  const btnRef = useRef<HTMLButtonElement>(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const renderedRef = useRef(false)
 
   useEffect(() => {
-    const el = btnRef.current
+    const el = wrapRef.current
     if (!el) return
     const io = new IntersectionObserver((entries) => {
       if (!entries[0].isIntersecting || renderedRef.current) return
@@ -89,23 +129,35 @@ function ModeThumb({ mode, label, isNew, active, onClick }: {
       const canvas = canvasRef.current
       if (canvas) renderGrid(canvas, grid, s, { time: 0, seed: 7, src })
       io.disconnect()
-    }, { rootMargin: '120px' })
+    }, { rootMargin: '140px' })
     io.observe(el)
     return () => io.disconnect()
   }, [mode])
 
   return (
-    <button
-      ref={btnRef}
-      className={`mode-thumb ${active ? 'active' : ''}`}
-      onClick={onClick}
-      title={label}
-      aria-label={`Select ${label} style`}
-    >
-      <canvas ref={canvasRef} role="img" aria-label={`${label} thumbnail preview`} />
-      <span className="mode-thumb-label">{label}</span>
-      {isNew && <span className="badge-new">NEW</span>}
-    </button>
+    <div ref={wrapRef} className={`mode-thumb-wrap ${active ? 'active' : ''}`}>
+      <button
+        type="button"
+        className={`mode-thumb ${active ? 'active' : ''}`}
+        onClick={onClick}
+        title={label}
+        aria-label={`Select ${label} style`}
+        aria-pressed={active}
+      >
+        <canvas ref={canvasRef} role="img" aria-label={`${label} thumbnail preview`} />
+        <span className="mode-thumb-label">{label}</span>
+      </button>
+      <button
+        type="button"
+        className={`mode-fav-btn ${starred ? 'starred' : ''}`}
+        onClick={onToggleFavorite}
+        aria-label={starred ? `Remove ${label} from favorites` : `Pin ${label} to favorites`}
+        aria-pressed={starred}
+        title={starred ? 'Remove from favorites' : 'Pin to favorites'}
+      >
+        {starred ? '★' : '☆'}
+      </button>
+    </div>
   )
 }
 
@@ -135,6 +187,12 @@ export default function App() {
   const [exporting, setExporting] = useState(false)
   const [recipeCode, setRecipeCode] = useState('')
   const [showShortcuts, setShowShortcuts] = useState(false)
+  const [showCommandPalette, setShowCommandPalette] = useState(false)
+  const [favoriteModes, setFavoriteModes] = useState<string[]>(loadStoredFavorites)
+  const [activeStyleCat, setActiveStyleCat] = useState<string>('all')
+  const [userPresets, setUserPresets] = useState<SavedUserPreset[]>(loadStoredPresets)
+  const [presetNameInput, setPresetNameInput] = useState('')
+  const presetImportRef = useRef<HTMLInputElement>(null)
   const [showDisclaimers, setShowDisclaimers] = useState(false)
   const [disclaimersTarget, setDisclaimersTarget] = useState<string | null>(null)
 
@@ -1208,9 +1266,14 @@ export default function App() {
     }
   }, [])
 
-  // keyboard shortcuts
+  // keyboard shortcuts (including global ⌘K / Ctrl+K Command Palette)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setShowCommandPalette((v) => !v)
+        return
+      }
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -1238,6 +1301,107 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [doExportPNG, copyText, undo, redo, toggleFullscreen])
+
+  // Update SPA document title cleanly across views (preserve ?selftest=1 status title)
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has('selftest')) return
+    if (view === 'landing') {
+      document.title = 'ASCII Studio — Free Image & Video to ASCII Art Generator | 105+ Styles'
+    } else {
+      const modeName = MODES.find((m) => m.id === settings.mode)?.label ?? 'Studio'
+      document.title = `${modeName} · Workspace | ASCII Studio`
+    }
+  }, [view, settings.mode])
+
+  // Persist favorite styles & user presets locally
+  const toggleFavoriteMode = useCallback((id: string) => {
+    setFavoriteModes((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev]
+      try { localStorage.setItem(STORAGE_FAVS_KEY, JSON.stringify(next)) } catch {}
+      return next
+    })
+  }, [])
+
+  const saveCurrentUserPreset = useCallback(() => {
+    const label = presetNameInput.trim() || `${MODES.find((m) => m.id === settingsRef.current.mode)?.label ?? 'Custom'} Look`
+    const entry: SavedUserPreset = {
+      id: `up-${Date.now().toString(36)}`,
+      name: label.slice(0, 48),
+      createdAt: Date.now(),
+      settings: cloneSettings(settingsRef.current),
+    }
+    setUserPresets((prev) => {
+      const next = [entry, ...prev].slice(0, 32)
+      try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
+      return next
+    })
+    setPresetNameInput('')
+    showToast(`Saved preset "${entry.name}"`)
+  }, [presetNameInput, showToast])
+
+  const applyUserPreset = useCallback((presetId: string) => {
+    const found = userPresets.find((p) => p.id === presetId)
+    if (!found) return
+    pushHistory(settingsRef.current)
+    setSettings({ ...cloneSettings(DEFAULT_SETTINGS), ...cloneSettings(found.settings) })
+    showToast(`Applied preset "${found.name}"`)
+  }, [userPresets, pushHistory, showToast])
+
+  const deleteUserPreset = useCallback((presetId: string) => {
+    setUserPresets((prev) => {
+      const next = prev.filter((p) => p.id !== presetId)
+      try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
+      return next
+    })
+    showToast('Deleted saved preset')
+  }, [showToast])
+
+  const exportUserPresetsJson = useCallback(() => {
+    const payload = {
+      format: 'ascii-studio-presets',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      presets: userPresets.length > 0
+        ? userPresets
+        : [{ id: 'current', name: 'Current Studio Look', createdAt: Date.now(), settings: settingsRef.current }],
+    }
+    downloadText(JSON.stringify(payload, null, 2), 'ascii-studio-presets.json', 'application/json')
+    showToast('Exported presets JSON file')
+  }, [userPresets, showToast])
+
+  const importUserPresetsJson = useCallback(async (file: File) => {
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      const list = Array.isArray(parsed?.presets) ? parsed.presets : Array.isArray(parsed) ? parsed : [parsed]
+      const valid: SavedUserPreset[] = []
+      for (const item of list.slice(0, 32)) {
+        if (!item || typeof item !== 'object') continue
+        const rawSettings = item.settings && typeof item.settings === 'object' ? item.settings : item
+        const encoded = encodeSettings(rawSettings as Settings)
+        const safe = decodeSettings(encoded)
+        if (!safe) continue
+        valid.push({
+          id: `imp-${Date.now().toString(36)}-${valid.length}`,
+          name: String(item.name || 'Imported Preset').slice(0, 48),
+          createdAt: Date.now(),
+          settings: { ...cloneSettings(DEFAULT_SETTINGS), ...safe },
+        })
+      }
+      if (valid.length === 0) {
+        showToast('No valid presets found in JSON file')
+        return
+      }
+      setUserPresets((prev) => {
+        const next = [...valid, ...prev].slice(0, 32)
+        try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
+        return next
+      })
+      showToast(`Imported ${valid.length} preset${valid.length === 1 ? '' : 's'}`)
+    } catch {
+      showToast('Could not parse preset JSON file')
+    }
+  }, [showToast])
 
   // in-browser self-test (?selftest=1): mounts, renders, switches styles, exports
   useEffect(() => {
@@ -1396,19 +1560,186 @@ export default function App() {
   }
 
   const featured = MODES.filter((m) => m.featured)
-  const newModes = MODES.filter((m) => m.isNew)
+  const favSet = useMemo(() => new Set(favoriteModes), [favoriteModes])
+  const favoriteModeObjs = useMemo(() => MODES.filter((m) => favSet.has(m.id)), [favSet])
   const q = styleQuery.trim().toLowerCase()
-  const filteredModes = q
-    ? MODES.filter((m) => `${m.label} ${m.blurb}`.toLowerCase().includes(q))
-    : null
+  const filteredModes = useMemo(() => {
+    if (q) {
+      return MODES.filter((m) => `${m.label} ${m.blurb} ${m.category}`.toLowerCase().includes(q))
+    }
+    if (activeStyleCat === 'favorites') return favoriteModeObjs
+    if (activeStyleCat !== 'all') return MODES.filter((m) => m.category === activeStyleCat)
+    return null
+  }, [q, activeStyleCat, favoriteModeObjs])
+
+  const commandActions = useMemo(() => [
+    {
+      id: 'act-animations',
+      label: 'Browse 750+ Animated ASCII Library',
+      hint: '60 FPS player, timeline scrubber, GIF / WebP / ZIP export & Studio import',
+      badge: 'Library',
+      keywords: 'animations donut rickroll matrix library',
+      run: () => setShowAnimatedLibrary(true),
+    },
+    {
+      id: 'act-visualize',
+      label: 'Open Visualize Studio Suite',
+      hint: '12 photorealistic real-world mockups + oscilloscope, fractals, chaos & 3D',
+      badge: 'Studio',
+      keywords: 'mockup phone vinyl crt fractal mandelbrot lorenz',
+      run: () => { setView('studio'); setTab('visualize') },
+    },
+    {
+      id: 'act-mcp',
+      label: 'Connect Model Context Protocol (MCP) Server',
+      hint: 'Integrate ASCII Studio with Claude Desktop, Cursor, Antigravity & Zed',
+      badge: 'MCP',
+      keywords: 'ai claude cursor zed api mcp',
+      run: () => setShowMcpModal(true),
+    },
+    {
+      id: 'act-randomize',
+      label: 'Randomize Aesthetic Look',
+      hint: 'Instantly synthesize a fresh combination of style, color grading & shaders',
+      badge: 'Creative',
+      keywords: 'surprise random generate',
+      run: () => { setView('studio'); surpriseMe() },
+    },
+    {
+      id: 'act-synth',
+      label: 'Open Procedural AI Canvas Synthesizer',
+      hint: 'Generate high-resolution source artwork locally from creative prompts',
+      badge: 'Generate',
+      keywords: 'procedural canvas synthesizer prompt',
+      run: () => { setView('studio'); setShowPromptSynth(true) },
+    },
+    {
+      id: 'act-upload-img',
+      label: 'Upload Image File',
+      hint: 'Convert JPG, PNG, WebP, or GIF locally in memory (zero server uploads)',
+      badge: 'Media',
+      keywords: 'photo picture file open',
+      run: () => { setView('studio'); setTimeout(() => fileImageRef.current?.click(), 50) },
+    },
+    {
+      id: 'act-upload-vid',
+      label: 'Upload Video File',
+      hint: 'Convert MP4, WebM, or MOV video streams into live ASCII art',
+      badge: 'Media',
+      keywords: 'movie clip mp4 webm',
+      run: () => { setView('studio'); setTimeout(() => fileVideoRef.current?.click(), 50) },
+    },
+    {
+      id: 'act-webcam',
+      label: source.kind === 'webcam' ? 'Capture Webcam Snapshot' : 'Start Live Webcam Mirror',
+      hint: 'Real-time ASCII camera feed processed strictly inside your browser tab',
+      badge: 'Camera',
+      keywords: 'camera live mirror selfie',
+      run: () => {
+        setView('studio')
+        if (source.kind === 'webcam') captureWebcamSnapshot()
+        else void startWebcam()
+      },
+    },
+    {
+      id: 'act-export-4k',
+      label: 'Export 4K Ultra-HD PNG',
+      hint: 'Download 4× resolution PNG render with lighting, shaders & text layers',
+      badge: 'Export',
+      shortcut: 'E',
+      keywords: 'download png 4k save image',
+      run: () => { setView('studio'); void doExportPNG(4) },
+    },
+    {
+      id: 'act-export-svg',
+      label: 'Export Crisp Vector SVG',
+      hint: 'Download scalable SVG typography vector artwork',
+      badge: 'Export',
+      keywords: 'vector download svg',
+      run: () => { setView('studio'); doExportSVG() },
+    },
+    {
+      id: 'act-copy-txt',
+      label: 'Copy Plain ASCII / Braille Text',
+      hint: 'Copy rendered text grid directly to your clipboard',
+      badge: 'Copy',
+      shortcut: 'C',
+      keywords: 'clipboard text copy',
+      run: () => { setView('studio'); void copyText() },
+    },
+    {
+      id: 'act-copy-react',
+      label: 'Copy React Component (<AsciiArt />)',
+      hint: 'Copy production-ready TypeScript React component snippet',
+      badge: 'Code',
+      keywords: 'react tsx jsx code component',
+      run: () => { setView('studio'); void copyReactComponent() },
+    },
+    {
+      id: 'act-compare',
+      label: 'Toggle Before / After Compare Slider',
+      hint: 'Split view comparing original source and active ASCII style',
+      badge: 'View',
+      shortcut: 'B',
+      keywords: 'split slider preview before after',
+      run: () => { setView('studio'); setCompare((v) => !v) },
+    },
+    {
+      id: 'act-fullscreen',
+      label: 'Toggle Fullscreen Canvas Stage',
+      hint: 'Expand preview stage to full screen',
+      badge: 'View',
+      shortcut: 'F',
+      keywords: 'zoom expand stage',
+      run: () => { setView('studio'); toggleFullscreen() },
+    },
+    {
+      id: 'act-share',
+      label: 'Copy Shareable Studio Link',
+      hint: 'Encode all style, lighting & shader settings into a portable URL',
+      badge: 'Share',
+      keywords: 'url link recipe',
+      run: () => { void copyShareLink() },
+    },
+    {
+      id: 'act-reset',
+      label: 'Reset All Studio Settings',
+      hint: 'Restore default columns, tuning, lighting, and shaders',
+      badge: 'Reset',
+      keywords: 'clear default restore',
+      run: () => { setView('studio'); resetSettings() },
+    },
+    {
+      id: 'act-shortcuts',
+      label: 'View Keyboard Shortcuts',
+      hint: 'Quick reference for every studio hotkey',
+      badge: 'Help',
+      shortcut: '?',
+      keywords: 'keys hotkeys help',
+      run: () => setShowShortcuts(true),
+    },
+    {
+      id: 'act-legal',
+      label: 'Legal, Security & Privacy Disclaimers',
+      hint: '100% client-side privacy shield & commercial user IP rights',
+      badge: 'Privacy',
+      keywords: 'security privacy terms license',
+      run: () => openDisclaimers(null),
+    },
+  ], [
+    source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportPNG,
+    doExportSVG, copyText, copyReactComponent, toggleFullscreen, copyShareLink,
+    resetSettings, openDisclaimers,
+  ])
 
   const modeThumb = (m: (typeof MODES)[number]) => (
     <ModeThumb
       key={m.id}
       mode={m.id as ModeId}
       label={m.label}
-      isNew={m.isNew}
       active={settings.mode === m.id}
+      starred={favSet.has(m.id)}
+      onToggleFavorite={() => toggleFavoriteMode(m.id)}
       onClick={() => {
         pushHistory(settingsRef.current)
         patch({ mode: m.id as ModeId })
@@ -1530,30 +1861,57 @@ export default function App() {
           }}
           onOpenMcp={() => setShowMcpModal(true)}
         />
-        <McpModal
-          open={showMcpModal}
-          onClose={() => setShowMcpModal(false)}
-          onToast={showToast}
-        />
-        {showAnimatedLibrary && (
-          <div className="animated-player-modal-backdrop" onClick={() => setShowAnimatedLibrary(false)}>
-            <div className="animated-library-modal" style={{ maxWidth: '1320px', height: '92vh' }} onClick={(e) => e.stopPropagation()}>
-              <AnimatedLibrary
-                onOpenInStudio={loadAnimatedPiece}
-                onClose={() => setShowAnimatedLibrary(false)}
-                onToast={showToast}
-              />
+        <Suspense fallback={null}>
+          {showMcpModal && (
+            <McpModal
+              open={showMcpModal}
+              onClose={() => setShowMcpModal(false)}
+              onToast={showToast}
+            />
+          )}
+          {showAnimatedLibrary && (
+            <div className="animated-player-modal-backdrop" onClick={() => setShowAnimatedLibrary(false)}>
+              <div className="animated-library-modal" style={{ maxWidth: '1320px', height: '92vh' }} onClick={(e) => e.stopPropagation()}>
+                <AnimatedLibrary
+                  onOpenInStudio={loadAnimatedPiece}
+                  onClose={() => setShowAnimatedLibrary(false)}
+                  onToast={showToast}
+                />
+              </div>
             </div>
-          </div>
-        )}
-        {playerModalPiece && (
-          <AnimatedPlayerModal
-            meta={playerModalPiece}
-            onClose={() => setPlayerModalPiece(null)}
-            onOpenInStudio={loadAnimatedPiece}
-            onToast={showToast}
-          />
-        )}
+          )}
+          {playerModalPiece && (
+            <AnimatedPlayerModal
+              meta={playerModalPiece}
+              onClose={() => setPlayerModalPiece(null)}
+              onOpenInStudio={loadAnimatedPiece}
+              onToast={showToast}
+            />
+          )}
+          {showCommandPalette && (
+            <CommandPalette
+              open={showCommandPalette}
+              onClose={() => setShowCommandPalette(false)}
+              activeMode={settings.mode}
+              favoriteModes={favoriteModes}
+              userPresets={userPresets.map((p) => ({ id: p.id, name: p.name, mode: p.settings.mode, createdAt: p.createdAt }))}
+              onSelectMode={(mode) => {
+                pushHistory(settingsRef.current)
+                patch({ mode })
+                setView('studio')
+              }}
+              onApplyRecipe={(id) => {
+                applyRecipe(id)
+                setView('studio')
+              }}
+              onApplyUserPreset={(id) => {
+                applyUserPreset(id)
+                setView('studio')
+              }}
+              actions={commandActions}
+            />
+          )}
+        </Suspense>
       </>
     )
   }
@@ -1561,104 +1919,119 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand" onClick={() => setView('landing')} style={{ cursor: 'pointer' }} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setView('landing') }} title="ASCII Studio — Return to Home">
+        <button
+          type="button"
+          className="brand brand-btn"
+          onClick={() => setView('landing')}
+          title="ASCII Studio — Return to Home"
+          aria-label="ASCII Studio — Return to Home"
+        >
           <span className="logo">▓▒░ ASCII STUDIO</span>
-          <span className="tag">Free · Local · No signup · No watermark · 4K export free</span>
-        </div>
+        </button>
+
+        <button
+          type="button"
+          className="cmd-trigger-btn"
+          onClick={() => setShowCommandPalette(true)}
+          title="Open Command Palette (⌘K / Ctrl+K)"
+          aria-label="Open Command Palette to search styles, presets, and actions"
+        >
+          <span className="cmd-trigger-icon" aria-hidden="true">⌕</span>
+          <span className="cmd-trigger-text">Search…</span>
+          <kbd className="cmd-trigger-kbd">⌘K</kbd>
+        </button>
+
         <div className="top-actions">
-          <button className="btn randomize-btn" onClick={surpriseMe} title="Randomize aesthetic look">Randomize</button>
-          <button className="btn synth-btn highlight-btn" onClick={() => setShowPromptSynth((v) => !v)} title="Synthesize procedural canvas from prompts">AI Synthesizer</button>
-          <button
-            type="button"
-            className="btn highlight-btn"
-            onClick={() => setShowAnimatedLibrary(true)}
-            title="Browse 750+ Animated ASCII Art Library & Player"
-          >
-            🎬 Animations (750+)
-          </button>
-          <button
-            type="button"
-            className={`btn highlight-btn ${tab === 'visualize' ? 'primary' : ''}`}
-            onClick={() => {
-              setView('studio')
-              setTab('visualize')
-            }}
-            title="Open Interactive Multi-Modal Visualizer Studio (Oscilloscope, Fractals, Chaos, 3D)"
-          >
-            🔮 Visualizer
-          </button>
-          <button
-            type="button"
-            className="btn highlight-btn"
-            onClick={() => setShowMcpModal(true)}
-            title="Model Context Protocol (MCP) Server Setup for Claude Desktop, Cursor, Antigravity, and Zed"
-          >
-            🤖 MCP Server
-          </button>
-          <button className="btn icon-btn" disabled={undoStack.current.length === 0} onClick={undo} title="Undo (Ctrl+Z)">↩ Undo</button>
-          <button className="btn icon-btn" disabled={redoStack.current.length === 0} onClick={redo} title="Redo (Ctrl+Shift+Z)">↪ Redo</button>
-          <button className="btn" onClick={() => fileImageRef.current?.click()}>Upload image</button>
-          <button className="btn" onClick={() => fileVideoRef.current?.click()}>Upload video</button>
-          {isMediaLoaded && (
-            <>
-              <button
-                type="button"
-                className="btn small media-btn-replace"
-                onClick={() => fileReplaceRef.current?.click()}
-                title="Swap to another image or video while preserving style & effects"
-              >
-                📁 Replace
-              </button>
-              <button
-                type="button"
-                className="btn small media-btn-delete"
-                onClick={clearMedia}
-                title="Delete/remove uploaded media (Restore sample)"
-              >
-                🗑️ Clear Media
-              </button>
-            </>
-          )}
-          <button
-            className={`btn ${source.kind === 'webcam' ? 'primary' : ''}`}
-            onClick={() => {
-              if (source.kind === 'webcam') {
-                captureWebcamSnapshot()
-              } else {
-                void startWebcam()
-              }
-            }}
-            title={source.kind === 'webcam' ? 'Capture instant snapshot from live camera' : 'Start live camera mirror stream'}
-          >
-            {source.kind === 'webcam' ? '📸 Take Snapshot' : 'Webcam'}
-          </button>
-          <button className="btn" onClick={() => void copyShareLink()}>Share link</button>
-          <button className="btn" onClick={resetSettings} title="Reset all settings to defaults">↺ Reset</button>
-          <button className="btn" onClick={() => setShowShortcuts((v) => !v)}>Shortcuts</button>
-          <button className="btn" onClick={() => openDisclaimers(null)} title="Legal & Privacy Disclaimers">Legal &amp; Privacy</button>
-          <a
-            href="https://saadkhalidhere.gumroad.com/l/tipjar"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="tipjar-btn"
-            title="Support Saad Khalid's work on Gumroad"
-            aria-label="Support Saad Khalid's work with a coffee or tip"
-          >
-            ☕ Support
-          </a>
-          <a
-            href="https://github.com/enabled404/ascii-studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="github-topbar-btn"
-            title="Star & View ASCII Studio on GitHub"
-            aria-label="View ASCII Studio repository on GitHub"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ verticalAlign: 'middle' }}>
-              <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
-            </svg>
-            <span>GitHub</span>
-          </a>
+          <div className="top-group" role="group" aria-label="Suites">
+            <button
+              type="button"
+              className="btn small highlight-btn"
+              onClick={() => setShowAnimatedLibrary(true)}
+              title="Browse 750+ Animated ASCII Art Library & Player"
+            >
+              🎬 Animations (750+)
+            </button>
+            <button
+              type="button"
+              className={`btn small highlight-btn ${tab === 'visualize' ? 'primary' : ''}`}
+              onClick={() => {
+                setView('studio')
+                setTab('visualize')
+              }}
+              title="Open Interactive Multi-Modal Visualizer Studio (Mockups, Oscilloscope, Fractals, Chaos, 3D)"
+            >
+              🔮 Visualizer
+            </button>
+            <button
+              type="button"
+              className="btn small highlight-btn"
+              onClick={() => setShowMcpModal(true)}
+              title="Model Context Protocol (MCP) Server Setup for Claude Desktop, Cursor, Antigravity, and Zed"
+            >
+              🤖 MCP Server
+            </button>
+          </div>
+
+          <div className="top-group" role="group" aria-label="Creative and Media">
+            <button type="button" className="btn small randomize-btn" onClick={surpriseMe} title="Randomize aesthetic look">
+              Randomize
+            </button>
+            <button type="button" className="btn small synth-btn highlight-btn" onClick={() => setShowPromptSynth((v) => !v)} title="Synthesize procedural canvas locally">
+              AI Synth
+            </button>
+            <button type="button" className="btn small" onClick={() => fileImageRef.current?.click()} title="Upload image file">
+              Image
+            </button>
+            <button type="button" className="btn small" onClick={() => fileVideoRef.current?.click()} title="Upload video file">
+              Video
+            </button>
+            <button
+              type="button"
+              className={`btn small ${source.kind === 'webcam' ? 'primary' : ''}`}
+              onClick={() => {
+                if (source.kind === 'webcam') captureWebcamSnapshot()
+                else void startWebcam()
+              }}
+              title={source.kind === 'webcam' ? 'Capture instant snapshot from live camera' : 'Start live camera mirror stream'}
+            >
+              {source.kind === 'webcam' ? '📸 Snap' : 'Cam'}
+            </button>
+          </div>
+
+          <div className="top-group top-group-compact" role="group" aria-label="History and Actions">
+            <button type="button" className="btn small icon-btn" disabled={undoStack.current.length === 0} onClick={undo} title="Undo (Ctrl+Z)" aria-label="Undo">↩</button>
+            <button type="button" className="btn small icon-btn" disabled={redoStack.current.length === 0} onClick={redo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↪</button>
+            <button type="button" className="btn small icon-btn" onClick={resetSettings} title="Reset all settings to defaults" aria-label="Reset settings">↺</button>
+            <button type="button" className="btn small" onClick={() => void copyShareLink()} title="Copy shareable settings link">Share</button>
+            <button type="button" className="btn small icon-btn" onClick={() => setShowShortcuts((v) => !v)} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+            <button type="button" className="btn small icon-btn" onClick={() => openDisclaimers(null)} title="Legal & Privacy Disclaimers" aria-label="Legal and Privacy Disclaimers">🛡️</button>
+          </div>
+
+          <div className="top-group top-group-links">
+            <a
+              href="https://saadkhalidhere.gumroad.com/l/tipjar"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="tipjar-btn topbar-compact-link"
+              title="Support Saad Khalid's work on Gumroad"
+              aria-label="Support Saad Khalid's work on Gumroad"
+            >
+              ☕ <span>Support</span>
+            </a>
+            <a
+              href="https://github.com/enabled404/ascii-studio"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="github-topbar-btn topbar-compact-link"
+              title="Star & View ASCII Studio on GitHub"
+              aria-label="View ASCII Studio repository on GitHub"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
+              </svg>
+              <span>GitHub</span>
+            </a>
+          </div>
         </div>
         <input
           type="file" accept="image/*" ref={fileImageRef} hidden
@@ -1684,32 +2057,55 @@ export default function App() {
             e.target.value = ''
           }}
         />
+        <input
+          type="file" accept=".json,application/json" ref={presetImportRef} hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            if (f) void importUserPresetsJson(f)
+            e.target.value = ''
+          }}
+        />
         <video ref={videoRef} hidden muted playsInline />
       </header>
 
-      {showShortcuts && (
+      <NativeDialog
+        open={showShortcuts}
+        onClose={() => setShowShortcuts(false)}
+        ariaLabelledBy="shortcuts-title"
+        className="shortcuts-dialog"
+      >
         <div className="shortcuts-card">
-          <b>Keyboard shortcuts</b>
-          <span><kbd>E</kbd> Export PNG</span>
-          <span><kbd>C</kbd> Copy text art</span>
-          <span><kbd>B</kbd> Toggle before / after compare</span>
-          <span><kbd>F</kbd> Fullscreen stage</span>
-          <span><kbd>+</kbd> / <kbd>−</kbd> Zoom in / out</span>
-          <span><kbd>0</kbd> Reset zoom</span>
-          <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> Undo</span>
-          <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> Redo</span>
-          <span><kbd>?</kbd> Toggle this card</span>
-          <span>Tip: paste an image straight from your clipboard, or drop a file anywhere.</span>
-          <button className="btn small" onClick={() => setShowShortcuts(false)}>Close</button>
+          <div className="shortcuts-head">
+            <h1 id="shortcuts-title">Keyboard Shortcuts</h1>
+            <button type="button" autoFocus className="btn small icon-btn" onClick={() => setShowShortcuts(false)} aria-label="Close shortcuts">✕</button>
+          </div>
+          <div className="shortcuts-grid">
+            <span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>K</kbd> Command Palette</span>
+            <span><kbd>E</kbd> Export PNG</span>
+            <span><kbd>C</kbd> Copy text art</span>
+            <span><kbd>B</kbd> Toggle compare slider</span>
+            <span><kbd>F</kbd> Fullscreen stage</span>
+            <span><kbd>+</kbd> / <kbd>−</kbd> Zoom in / out</span>
+            <span><kbd>0</kbd> Reset zoom</span>
+            <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> Undo</span>
+            <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> Redo</span>
+            <span><kbd>?</kbd> Keyboard shortcuts</span>
+          </div>
+          <p className="shortcuts-tip">Tip: paste an image straight from your clipboard, or drop an image, video, or audio track anywhere.</p>
         </div>
-      )}
+      </NativeDialog>
 
-      {showPromptSynth && (
+      <NativeDialog
+        open={showPromptSynth}
+        onClose={() => setShowPromptSynth(false)}
+        ariaLabelledBy="synth-dialog-title"
+        className="prompt-synth-dialog"
+      >
         <div className="prompt-synth-modal">
           <div className="modal-inner">
             <div className="modal-head">
-              <h3>✨ Procedural AI Canvas Synthesizer</h3>
-              <button className="btn small icon-btn" onClick={() => setShowPromptSynth(false)}>✕</button>
+              <h1 id="synth-dialog-title">✨ Procedural AI Canvas Synthesizer</h1>
+              <button type="button" className="btn small icon-btn" onClick={() => setShowPromptSynth(false)} aria-label="Close synthesizer">✕</button>
             </div>
             <p className="modal-desc">
               Client-side procedural generative engine. Synthesizes mathematically rich, high-resolution artwork instantly with zero cloud latency.
@@ -1717,15 +2113,17 @@ export default function App() {
             <div className="prompt-input-row">
               <input
                 type="text"
+                autoFocus
                 className="prompt-input"
                 value={synthPrompt}
                 onChange={(e) => setSynthPrompt(e.target.value)}
                 placeholder="e.g. Cyberpunk Samurai, Deep Space Black Hole, Synthwave Outrun..."
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
                   if (e.key === 'Enter') handleGenerateProcedural(synthPrompt)
                 }}
               />
-              <button className="btn primary" onClick={() => handleGenerateProcedural(synthPrompt)}>
+              <button type="button" className="btn primary" onClick={() => handleGenerateProcedural(synthPrompt)}>
                 Synthesize
               </button>
             </div>
@@ -1740,6 +2138,7 @@ export default function App() {
                 'Hacker Terminal Core HUD',
               ].map((pst) => (
                 <button
+                  type="button"
                   key={pst}
                   className="preset-chip"
                   onClick={() => {
@@ -1753,12 +2152,22 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+      </NativeDialog>
 
       <main className="layout">
         <aside className="style-browser" aria-label="Style browser">
           <div className="browser-head">
-            <h2>Styles <span className="count">{MODES.length}</span></h2>
+            <div className="browser-head-row">
+              <h2>Styles <span className="count">{MODES.length}</span></h2>
+              <button
+                type="button"
+                className="browser-kbd-hint"
+                onClick={() => setShowCommandPalette(true)}
+                title="Open Command Palette (⌘K)"
+              >
+                ⌘K
+              </button>
+            </div>
             <input
               className="style-search"
               type="search"
@@ -1767,25 +2176,75 @@ export default function App() {
               onChange={(e) => setStyleQuery(e.target.value)}
               aria-label="Search styles"
             />
+            <div className="style-cat-pills" role="tablist" aria-label="Filter style categories">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeStyleCat === 'all'}
+                className={`cat-pill ${activeStyleCat === 'all' ? 'active' : ''}`}
+                onClick={() => setActiveStyleCat('all')}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeStyleCat === 'favorites'}
+                className={`cat-pill ${activeStyleCat === 'favorites' ? 'active' : ''}`}
+                onClick={() => setActiveStyleCat('favorites')}
+              >
+                ★ Favs{favoriteModes.length > 0 ? ` (${favoriteModes.length})` : ''}
+              </button>
+              {CATEGORIES.map((cat) => (
+                <button
+                  type="button"
+                  key={cat.id}
+                  role="tab"
+                  aria-selected={activeStyleCat === cat.id}
+                  className={`cat-pill ${activeStyleCat === cat.id ? 'active' : ''}`}
+                  onClick={() => setActiveStyleCat(cat.id)}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="browser-scroll">
             {filteredModes ? (
-              <Section title={filteredModes.length ? `${filteredModes.length} result${filteredModes.length === 1 ? '' : 's'}` : 'No styles match'}>
-                <div className="thumb-grid">{filteredModes.map(modeThumb)}</div>
+              <Section
+                title={
+                  activeStyleCat === 'favorites' && !q
+                    ? `Favorites (${filteredModes.length})`
+                    : filteredModes.length
+                      ? `${filteredModes.length} style${filteredModes.length === 1 ? '' : 's'}`
+                      : 'No styles match'
+                }
+              >
+                {filteredModes.length === 0 ? (
+                  <p className="muted" style={{ fontSize: 12.5, margin: '4px 0 12px' }}>
+                    {activeStyleCat === 'favorites'
+                      ? 'Click ☆ on any style card to pin your go-to looks here.'
+                      : 'Try another keyword or clear your search filter.'}
+                  </p>
+                ) : (
+                  <div className="thumb-grid">{filteredModes.map(modeThumb)}</div>
+                )}
               </Section>
             ) : (
               <>
+                {favoriteModeObjs.length > 0 && (
+                  <Section title={`★ Pinned Favorites (${favoriteModeObjs.length})`}>
+                    <div className="thumb-grid">{favoriteModeObjs.map(modeThumb)}</div>
+                  </Section>
+                )}
                 <Section title="Featured">
                   <div className="thumb-grid">{featured.map(modeThumb)}</div>
-                </Section>
-                <Section title="New in v3">
-                  <div className="thumb-grid">{newModes.map(modeThumb)}</div>
                 </Section>
                 {CATEGORIES.map((cat) => {
                   const modes = MODES.filter((m) => m.category === cat.id)
                   if (modes.length === 0) return null
                   return (
-                    <Section key={cat.id} title={cat.label}>
+                    <Section key={cat.id} title={`${cat.label} (${modes.length})`}>
                       <div className="thumb-grid">{modes.map(modeThumb)}</div>
                     </Section>
                   )
@@ -2259,41 +2718,7 @@ export default function App() {
           )}
 
           <div className="stage-bar">
-            {isMediaLoaded ? (
-              <div className="stage-bar-media">
-                <div className="stage-media-badge" title={source.name}>
-                  <span className="media-badge-icon" aria-hidden="true">{source.kind === 'video' ? '🎬' : '🖼️'}</span>
-                  <span className="media-badge-name source-name">{source.name}</span>
-                  <button
-                    type="button"
-                    className="media-badge-clear"
-                    onClick={clearMedia}
-                    title="Quick-clear media (×)"
-                    aria-label={`Remove ${source.name}`}
-                  >
-                    ×
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  className="btn small media-btn-replace"
-                  onClick={() => fileReplaceRef.current?.click()}
-                  title="Replace current media"
-                >
-                  📁 Replace
-                </button>
-                <button
-                  type="button"
-                  className="btn small media-btn-delete"
-                  onClick={clearMedia}
-                  title="Delete/remove uploaded media"
-                >
-                  🗑️ Clear
-                </button>
-              </div>
-            ) : (
-              <span className="source-name">{source.kind === 'webcam' ? '● ' : ''}{source.name}</span>
-            )}
+            <span className="source-name">{source.kind === 'webcam' ? '● ' : ''}{source.name}</span>
             <span className="stats">
               {stats.cols}×{stats.rows} grid · {stats.px.toLocaleString()} px · {stats.ms} ms
               {hoverCell && ` · cell [${hoverCell.x},${hoverCell.y}] '${hoverCell.char}' ${hoverCell.hex} (${hoverCell.lum}%)`}
@@ -3079,6 +3504,62 @@ export default function App() {
 
           {tab === 'recipes' && (
             <div className="tab-body">
+              <Section title={`My Saved Presets (${userPresets.length})`}>
+                <p className="muted" style={{ marginBottom: 8 }}>
+                  Save your full look (style, tuning, 3D lights, LUT, shaders &amp; layers) locally or share as a JSON pack.
+                </p>
+                <div className="preset-save-row">
+                  <input
+                    className="text-input"
+                    type="text"
+                    value={presetNameInput}
+                    placeholder="Name this look (e.g. Neon CRT)…"
+                    onChange={(e) => setPresetNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
+                      if (e.key === 'Enter') saveCurrentUserPreset()
+                    }}
+                    aria-label="Custom preset name"
+                  />
+                  <button type="button" className="btn primary small" onClick={saveCurrentUserPreset}>
+                    + Save
+                  </button>
+                </div>
+                {userPresets.length > 0 && (
+                  <div className="user-preset-list">
+                    {userPresets.map((p) => (
+                      <div key={p.id} className="user-preset-row">
+                        <button
+                          type="button"
+                          className="user-preset-apply"
+                          onClick={() => applyUserPreset(p.id)}
+                          title={`Apply saved preset "${p.name}"`}
+                        >
+                          <b>{p.name}</b>
+                          <small>{MODES.find((m) => m.id === p.settings.mode)?.label ?? p.settings.mode}</small>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn small icon-btn user-preset-del"
+                          onClick={() => deleteUserPreset(p.id)}
+                          aria-label={`Delete preset ${p.name}`}
+                          title="Delete preset"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="btn-row">
+                  <button type="button" className="btn small" onClick={exportUserPresetsJson}>
+                    ⬇ Export .json
+                  </button>
+                  <button type="button" className="btn small" onClick={() => presetImportRef.current?.click()}>
+                    ⬆ Import .json
+                  </button>
+                </div>
+              </Section>
               <Section title={`One-click recipes — ${RECIPES.length} looks, all free`}>
                 <div className="recipe-grid">
                   {RECIPES.map((r) => (
@@ -3491,7 +3972,9 @@ export default function App() {
 
           {tab === 'banner' && (
             <div className="tab-body">
-              <BannerPanel toast={showToast} />
+              <Suspense fallback={<div className="panel-loading">Loading Banner Engine…</div>}>
+                <BannerPanel toast={showToast} />
+              </Suspense>
             </div>
           )}
 
@@ -3547,31 +4030,35 @@ export default function App() {
                   </div>
                 )}
               </Section>
-              <ToolsPanel
-                toast={showToast}
-                onApplyRamp={(ramp) => {
-                  setCustomRampText(ramp)
-                  patch({ charSet: 'custom' })
-                }}
-              />
+              <Suspense fallback={<div className="panel-loading">Loading Studio Tools…</div>}>
+                <ToolsPanel
+                  toast={showToast}
+                  onApplyRamp={(ramp) => {
+                    setCustomRampText(ramp)
+                    patch({ charSet: 'custom' })
+                  }}
+                />
+              </Suspense>
             </div>
           )}
 
           {tab === 'visualize' && (
             <div className="tab-body visualizer-tab-body" style={{ padding: 0 }}>
-              <VisualizerStudio
-                isTab={true}
-                sourceCanvas={previewRef.current}
-                onSendToStudio={(canvas) => {
-                  stopWebcam()
-                  activePieceRenderRef.current = null
-                  setActivePieceMeta(null)
-                  drawToSource((ctx, w, h) => ctx.drawImage(canvas, 0, 0, w, h), canvas.width, canvas.height)
-                  setSource({ kind: 'image', name: 'Visualize Snapshot' })
-                  setTab('tune')
-                  showToast('Visualizer snapshot sent to Studio Workspace!')
-                }}
-              />
+              <Suspense fallback={<div className="panel-loading">Loading Visualize Studio…</div>}>
+                <VisualizerStudio
+                  isTab={true}
+                  sourceCanvas={previewRef.current}
+                  onSendToStudio={(canvas) => {
+                    stopWebcam()
+                    activePieceRenderRef.current = null
+                    setActivePieceMeta(null)
+                    drawToSource((ctx, w, h) => ctx.drawImage(canvas, 0, 0, w, h), canvas.width, canvas.height)
+                    setSource({ kind: 'image', name: 'Visualize Snapshot' })
+                    setTab('tune')
+                    showToast('Visualizer snapshot sent to Studio Workspace!')
+                  }}
+                />
+              </Suspense>
             </div>
           )}
         </aside>
@@ -3619,32 +4106,54 @@ export default function App() {
         </div>
       </footer>
 
-      <DisclaimersModal open={showDisclaimers} onClose={() => setShowDisclaimers(false)} targetSection={disclaimersTarget} />
-      {showAnimatedLibrary && (
-        <div className="animated-player-modal-backdrop" onClick={() => setShowAnimatedLibrary(false)}>
-          <div className="animated-library-modal" style={{ maxWidth: '1320px', height: '92vh' }} onClick={(e) => e.stopPropagation()}>
-            <AnimatedLibrary
-              onOpenInStudio={loadAnimatedPiece}
-              onClose={() => setShowAnimatedLibrary(false)}
-              onToast={showToast}
-            />
+      <Suspense fallback={null}>
+        {showDisclaimers && (
+          <DisclaimersModal open={showDisclaimers} onClose={() => setShowDisclaimers(false)} targetSection={disclaimersTarget} />
+        )}
+        {showAnimatedLibrary && (
+          <div className="animated-player-modal-backdrop" onClick={() => setShowAnimatedLibrary(false)}>
+            <div className="animated-library-modal" style={{ maxWidth: '1320px', height: '92vh' }} onClick={(e) => e.stopPropagation()}>
+              <AnimatedLibrary
+                onOpenInStudio={loadAnimatedPiece}
+                onClose={() => setShowAnimatedLibrary(false)}
+                onToast={showToast}
+              />
+            </div>
           </div>
-        </div>
-      )}
-      {playerModalPiece && (
-        <AnimatedPlayerModal
-          meta={playerModalPiece}
-          onClose={() => setPlayerModalPiece(null)}
-          onOpenInStudio={loadAnimatedPiece}
-          onToast={showToast}
-        />
-      )}
-      <McpModal
-        open={showMcpModal}
-        onClose={() => setShowMcpModal(false)}
-        onToast={showToast}
-      />
-      {toast && <div className="toast">{toast}</div>}
+        )}
+        {playerModalPiece && (
+          <AnimatedPlayerModal
+            meta={playerModalPiece}
+            onClose={() => setPlayerModalPiece(null)}
+            onOpenInStudio={loadAnimatedPiece}
+            onToast={showToast}
+          />
+        )}
+        {showMcpModal && (
+          <McpModal
+            open={showMcpModal}
+            onClose={() => setShowMcpModal(false)}
+            onToast={showToast}
+          />
+        )}
+        {showCommandPalette && (
+          <CommandPalette
+            open={showCommandPalette}
+            onClose={() => setShowCommandPalette(false)}
+            activeMode={settings.mode}
+            favoriteModes={favoriteModes}
+            userPresets={userPresets.map((p) => ({ id: p.id, name: p.name, mode: p.settings.mode, createdAt: p.createdAt }))}
+            onSelectMode={(mode) => {
+              pushHistory(settingsRef.current)
+              patch({ mode })
+            }}
+            onApplyRecipe={applyRecipe}
+            onApplyUserPreset={applyUserPreset}
+            actions={commandActions}
+          />
+        )}
+      </Suspense>
+      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
       {selftest !== '' && <div id="selftest-results" data-testid="selftest">{selftest}</div>}
     </div>
   )

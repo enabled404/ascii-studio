@@ -5,6 +5,7 @@
 
 import { useState } from 'react'
 import { copyTextToClipboard } from '../engine/exporters'
+import NativeDialog from './NativeDialog'
 
 interface McpModalProps {
   open: boolean
@@ -62,24 +63,22 @@ const ZED_CONFIG = `{
 export default function McpModal({ open, onClose, onToast }: McpModalProps) {
   const [activeTab, setActiveTab] = useState<ClientTab>('remote')
 
-  if (!open) return null
-
   const handleCopy = async (text: string, label: string) => {
     await copyTextToClipboard(text)
     onToast(`Copied ${label} configuration to clipboard!`)
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="mcp-title">
-      <div className="modal-content mcp-modal" onClick={(e) => e.stopPropagation()}>
+    <NativeDialog open={open} onClose={onClose} ariaLabelledBy="mcp-title" className="mcp-dialog">
+      <div className="modal-content mcp-modal">
         <div className="modal-header">
           <div>
-            <h2 id="mcp-title" className="mcp-title">🤖 Model Context Protocol (MCP) Server</h2>
+            <h1 id="mcp-title" className="mcp-title">🤖 Model Context Protocol (MCP) Server</h1>
             <p className="mcp-sub">
               Empower your AI assistants (Claude, Cursor, Antigravity, Zed) to autonomously generate ASCII art, Figlet typography banners, search 750+ animations, render scientific visualizers, and composite real-world mockups.
             </p>
           </div>
-          <button type="button" className="btn icon-btn" onClick={onClose} aria-label="Close MCP modal">
+          <button type="button" autoFocus className="btn icon-btn" onClick={onClose} aria-label="Close MCP modal">
             ✕
           </button>
         </div>
@@ -380,6 +379,6 @@ export default function McpModal({ open, onClose, onToast }: McpModalProps) {
           </button>
         </div>
       </div>
-    </div>
+    </NativeDialog>
   )
 }

@@ -409,11 +409,23 @@ function neonGrid(): HTMLCanvasElement {
   return c
 }
 
+const sampleCache = new Map<string, HTMLCanvasElement>()
+
+function cached(id: string, fn: () => HTMLCanvasElement): () => HTMLCanvasElement {
+  return () => {
+    const existing = sampleCache.get(id)
+    if (existing) return existing
+    const created = fn()
+    sampleCache.set(id, created)
+    return created
+  }
+}
+
 export const SAMPLES: Sample[] = [
-  { id: 'tropical', name: 'Tropical Bloom', make: tropical },
-  { id: 'sunset', name: 'Sunset Peaks', make: sunset },
-  { id: 'bloom', name: 'Night Bloom', make: bloom },
-  { id: 'city', name: 'City Lights', make: city },
-  { id: 'aurora', name: 'Aurora Peaks', make: auroraPeaks },
-  { id: 'neongrid', name: 'Neon Grid', make: neonGrid },
+  { id: 'tropical', name: 'Tropical Bloom', make: cached('tropical', tropical) },
+  { id: 'sunset', name: 'Sunset Peaks', make: cached('sunset', sunset) },
+  { id: 'bloom', name: 'Night Bloom', make: cached('bloom', bloom) },
+  { id: 'city', name: 'City Lights', make: cached('city', city) },
+  { id: 'aurora', name: 'Aurora Peaks', make: cached('aurora', auroraPeaks) },
+  { id: 'neongrid', name: 'Neon Grid', make: cached('neongrid', neonGrid) },
 ]
