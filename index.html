@@ -61,16 +61,10 @@
     <meta name="twitter:image" content="https://asciipro.vercel.app/og-image.png" />
     <meta name="twitter:image:alt" content="ASCII Studio — Free Image &amp; Video to ASCII Art Generator" />
 
-    <!-- Performance & Non-blocking Fonts -->
+    <!-- Performance & Web Fonts (strict CSP compliant, zero inline handlers) -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
-    <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" media="print" onload="this.media='all'" />
-    <noscript>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" />
-    </noscript>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" crossorigin="anonymous" />
 
     <!-- Structured Data (Schema.org JSON-LD) -->
     <script type="application/ld+json">
@@ -85,7 +79,7 @@
           "applicationCategory": "DesignApplication",
           "operatingSystem": "All Modern Web Browsers (Chrome, Firefox, Safari, Edge)",
           "browserRequirements": "Requires modern web browser with HTML5 Canvas and WebGL/WebAudio support",
-          "softwareVersion": "3.0.0",
+          "softwareVersion": "3.2.0",
           "isAccessibleForFree": true,
           "description": "Browser-native ASCII art generator and retro visual studio. Converts images and videos into ASCII, Braille art, ANSI terminal art, Matrix rain, dithered bitmaps, and 3D ASCII studio text art with 105+ styles.",
           "offers": {

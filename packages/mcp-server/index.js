@@ -4,6 +4,8 @@
 // Engineered by Saad Khalid (@saadkhalidhere) for ASCII Studio (https://asciipro.vercel.app).
 
 import fs from 'node:fs'
+import net from 'node:net'
+import dns from 'node:dns/promises'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import readline from 'node:readline'
@@ -12,6 +14,153 @@ import { fileURLToPath } from 'node:url'
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 const ROOT_DIR = path.resolve(__dirname, '../../')
+const SCRIPTS_DIR = path.resolve(ROOT_DIR, 'public/ascii-art/scripts')
+
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MB
+const MAX_IMAGE_DIM = 4096
+const MAX_IMAGE_PIXELS = 8_000_000
+const MAX_INFLATED_BYTES = 32 * 1024 * 1024 // 32 MB decompression bomb guard
+const FETCH_TIMEOUT_MS = 8000
+const MAX_REDIRECTS = 3
+
+function clampInt(val, min, max, fallback) {
+  const n = Number(val)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Math.round(n)))
+}
+
+function sanitizeCssColor(color, fallback) {
+  const s = String(color ?? '').trim()
+  if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s
+  if (/^(?:rgb|hsl)a?\(\s*[\d.\s%,/deg-]+\)$/.test(s)) return s
+  return fallback
+}
+
+function isPrivateOrReservedIp(ip) {
+  const normalized = ip.toLowerCase().trim()
+  // Handle IPv4-mapped IPv6 addresses like ::ffff:127.0.0.1
+  if (normalized.startsWith('::ffff:')) {
+    const v4 = normalized.slice(7)
+    if (net.isIPv4(v4)) return isPrivateOrReservedIp(v4)
+  }
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split('.').map(Number)
+    if (parts.length !== 4 || parts.some((p) => Number.isNaN(p) || p < 0 || p > 255)) return true
+    const [a, b] = parts
+    if (a === 0) return true // 0.0.0.0/8
+    if (a === 10) return true // 10.0.0.0/8 RFC1918
+    if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 CGNAT
+    if (a === 127) return true // 127.0.0.0/8 loopback
+    if (a === 169 && b === 254) return true // 169.254.0.0/16 link-local & cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12 RFC1918
+    if (a === 192 && b === 168) return true // 192.168.0.0/16 RFC1918
+    if (a === 192 && b === 0 && parts[2] === 0) return true // 192.0.0.0/24
+    if (a === 192 && b === 0 && parts[2] === 2) return true // TEST-NET-1
+    if (a === 198 && (b === 18 || b === 19)) return true // benchmark
+    if (a >= 224) return true // multicast & reserved
+    return false
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === '::' || normalized === '::1') return true
+    if (/^(?:fc|fd)[0-9a-f]{2}:/.test(normalized)) return true // ULA fc00::/7
+    if (/^fe[89ab][0-9a-f]:/.test(normalized)) return true // Link-local fe80::/10
+    if (normalized.startsWith('ff')) return true // Multicast ff00::/8
+    return false
+  }
+  return true
+}
+
+export async function assertSafeRemoteUrl(rawUrl) {
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new Error('Invalid image URL')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Only HTTP/HTTPS image URLs are allowed')
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Credentials in URL are not permitted')
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('Access to local or internal hosts is blocked')
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('Access to private or reserved IP ranges is blocked')
+    }
+    return parsed
+  }
+  let records
+  try {
+    records = await dns.lookup(host, { all: true })
+  } catch {
+    throw new Error(`Unable to resolve host: ${host}`)
+  }
+  if (!records || records.length === 0) {
+    throw new Error(`Unable to resolve host: ${host}`)
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('Access to private or internal network addresses is blocked')
+    }
+  }
+  return parsed
+}
+
+async function fetchSafeRemoteBuffer(initialUrl) {
+  let currentUrl = initialUrl
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const safeUrl = await assertSafeRemoteUrl(currentUrl)
+    const res = await fetch(safeUrl.toString(), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: { Accept: 'image/png,image/bmp,image/*;q=0.8' },
+    })
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location')
+      if (!loc) throw new Error(`Redirect without Location header (${res.status})`)
+      currentUrl = new URL(loc, safeUrl).toString()
+      continue
+    }
+
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} fetching remote image`)
+    }
+
+    const contentLen = Number(res.headers.get('content-length') || 0)
+    if (Number.isFinite(contentLen) && contentLen > MAX_IMAGE_BYTES) {
+      throw new Error(`Remote image exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+    }
+
+    const reader = res.body?.getReader()
+    if (!reader) {
+      const ab = await res.arrayBuffer()
+      if (ab.byteLength > MAX_IMAGE_BYTES) {
+        throw new Error(`Remote image exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+      }
+      return Buffer.from(ab)
+    }
+
+    const chunks = []
+    let total = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > MAX_IMAGE_BYTES) {
+        await reader.cancel()
+        throw new Error(`Remote image exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+      }
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks)
+  }
+  throw new Error('Too many redirects while fetching image')
+}
 
 // -------------------------------------------------------------
 // Pure Node Image Decoders (PNG, BMP, Data URI, Procedural)
@@ -38,10 +187,14 @@ export function decodePng(buf) {
   let colorType = 0
   const idatChunks = []
 
-  while (pos < buf.length) {
+  while (pos + 12 <= buf.length) {
     const len = buf.readUInt32BE(pos)
+    if (len > buf.length - pos - 12) {
+      throw new Error('Malformed PNG chunk length exceeds buffer bounds')
+    }
     const type = buf.slice(pos + 4, pos + 8).toString('ascii')
     if (type === 'IHDR') {
+      if (len < 13) throw new Error('Malformed PNG IHDR chunk')
       width = buf.readUInt32BE(pos + 8)
       height = buf.readUInt32BE(pos + 12)
       bitDepth = buf.readUInt8(pos + 16)
@@ -54,14 +207,21 @@ export function decodePng(buf) {
     pos += 12 + len
   }
 
+  if (width <= 0 || height <= 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM || width * height > MAX_IMAGE_PIXELS) {
+    throw new Error(`PNG dimensions (${width}x${height}) exceed safe bounds (max ${MAX_IMAGE_DIM}px / ${MAX_IMAGE_PIXELS} pixels)`)
+  }
+
   if (bitDepth !== 8) {
     throw new Error(`Unsupported PNG bit depth: ${bitDepth} (only 8-bit supported)`)
   }
 
   const idat = Buffer.concat(idatChunks)
-  const inflated = zlib.inflateSync(idat)
+  const inflated = zlib.inflateSync(idat, { maxOutputLength: MAX_INFLATED_BYTES })
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 1
   const rowBytes = width * bpp
+  if (inflated.length < height * (rowBytes + 1)) {
+    throw new Error('Truncated PNG pixel stream')
+  }
   const rgba = new Uint8Array(width * height * 4)
 
   let srcPos = 0
@@ -121,8 +281,18 @@ export function decodeBmp(buf) {
   const width = buf.readInt32LE(18)
   const height = Math.abs(buf.readInt32LE(22))
   const bpp = buf.readUInt16LE(28)
+  if (width <= 0 || height <= 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM || width * height > MAX_IMAGE_PIXELS) {
+    throw new Error(`BMP dimensions (${width}x${height}) exceed safe bounds`)
+  }
+  if (bpp !== 24 && bpp !== 32) {
+    throw new Error(`Unsupported BMP bit depth: ${bpp} (only 24-bit and 32-bit supported)`)
+  }
   const bytesPerPixel = bpp / 8
   const rowPadding = (4 - ((width * bytesPerPixel) % 4)) % 4
+  const requiredBytes = pixelOffset + height * (width * bytesPerPixel + rowPadding)
+  if (pixelOffset < 54 || requiredBytes > buf.length) {
+    throw new Error('Malformed or truncated BMP pixel buffer')
+  }
   const rgba = new Uint8Array(width * height * 4)
 
   for (let y = 0; y < height; y++) {
@@ -146,25 +316,39 @@ export function decodeBmp(buf) {
   return { width, height, rgba }
 }
 
-export async function loadSourceImage(source) {
+export async function loadSourceImage(source, opts = {}) {
+  const { allowLocalFiles = true } = opts
   let buf = null
 
   if (typeof source === 'string') {
-    if (source.startsWith('data:image/')) {
-      const commaIdx = source.indexOf(',')
-      const base64 = source.slice(commaIdx + 1)
+    const trimmed = source.trim()
+    if (trimmed.startsWith('data:image/')) {
+      const commaIdx = trimmed.indexOf(',')
+      if (commaIdx === -1) throw new Error('Malformed data URI')
+      const base64 = trimmed.slice(commaIdx + 1)
+      if (base64.length > MAX_IMAGE_BYTES * 1.4) {
+        throw new Error(`Base64 image exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+      }
       buf = Buffer.from(base64, 'base64')
-    } else if (source.startsWith('http://') || source.startsWith('https://')) {
-      const res = await fetch(source)
-      if (!res.ok) throw new Error(`HTTP ${res.status} fetching image: ${source}`)
-      const ab = await res.arrayBuffer()
-      buf = Buffer.from(ab)
+    } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      buf = await fetchSafeRemoteBuffer(trimmed)
     } else {
-      // Local file
-      const resolved = path.isAbsolute(source) ? source : path.resolve(process.cwd(), source)
+      if (!allowLocalFiles) {
+        throw new Error('Local file paths are disabled on the remote MCP endpoint. Pass a public HTTPS URL or data:image/ base64 URI.')
+      }
+      // Local CLI / stdio mode
+      const resolved = path.isAbsolute(trimmed) ? trimmed : path.resolve(process.cwd(), trimmed)
+      const stat = fs.statSync(resolved)
+      if (!stat.isFile()) throw new Error('Source path is not a regular file')
+      if (stat.size > MAX_IMAGE_BYTES) {
+        throw new Error(`Local image file exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+      }
       buf = fs.readFileSync(resolved)
     }
   } else if (Buffer.isBuffer(source)) {
+    if (source.length > MAX_IMAGE_BYTES) {
+      throw new Error(`Image buffer exceeds maximum size (${MAX_IMAGE_BYTES} bytes)`)
+    }
     buf = source
   } else {
     throw new Error('Unsupported image source type')
@@ -227,16 +411,16 @@ const BAYER_8X8 = [
 export function renderImageToAscii(img, options = {}) {
   const {
     mode = 'characters',
-    cols = 80,
     format = 'text',
     charRamp = 'standard',
     invert = false,
   } = options
+  const cols = clampInt(options.cols, 10, 240, 80)
 
   const { width: srcW, height: srcH, rgba } = img
-  const aspect = srcW / srcH
+  const aspect = srcW / Math.max(1, srcH)
   // Monospace characters have ~1:2 width:height ratio
-  const rows = Math.max(4, Math.round(cols / (aspect * 2.0)))
+  const rows = clampInt(Math.round(cols / (aspect * 2.0)), 4, 160, 40)
 
   const rampStr = CHAR_RAMPS[charRamp] || charRamp || CHAR_RAMPS.standard
   const rampLen = rampStr.length
@@ -416,7 +600,7 @@ export function generateAsciiBanner(text, options = {}) {
     color = 'cyan',
   } = options
 
-  const safeText = String(text ?? 'ASCII PRO')
+  const safeText = String(text ?? 'ASCII PRO').slice(0, 120)
   const upper = safeText.toUpperCase()
   const rows = 5
   const lineBuffers = Array.from({ length: rows }, () => '')
@@ -535,7 +719,8 @@ export function getCatalogPieces() {
 
 export function searchAnimatedLibrary(query = '', category = 'all', limit = 20) {
   const pieces = getCatalogPieces()
-  const q = query.toLowerCase().trim()
+  const q = String(query ?? '').toLowerCase().trim().slice(0, 100)
+  const safeLimit = clampInt(limit, 1, 100, 20)
 
   const filtered = pieces.filter((p) => {
     if (category !== 'all' && p.category !== category) return false
@@ -547,26 +732,34 @@ export function searchAnimatedLibrary(query = '', category = 'all', limit = 20) 
     )
   })
 
-  return filtered.slice(0, limit)
+  return filtered.slice(0, safeLimit)
 }
 
 export function getAnimationFrames(slug, options = {}) {
-  const { format = 'text', frameIndex = 0, frameCount = 1 } = options
+  const { format = 'text' } = options
+  const frameIndex = clampInt(options.frameIndex, 0, 10_000, 0)
+  const frameCount = clampInt(options.frameCount, 1, 60, 1)
 
-  // Validate slug exists
+  const cleanSlug = String(slug ?? '').trim()
+  if (!/^[a-z0-9-]+$/i.test(cleanSlug)) {
+    throw new Error(`Invalid animation slug: "${cleanSlug}". Slugs may only contain letters, digits, and hyphens.`)
+  }
+
+  // Validate slug exists and prevent path traversal outside SCRIPTS_DIR
   const pieces = getCatalogPieces()
-  const scriptPath = path.resolve(ROOT_DIR, `public/ascii-art/scripts/${slug}.sh`)
-  const hasScript = fs.existsSync(scriptPath)
-  const pieceMeta = pieces.find((p) => p.slug === slug)
+  const scriptPath = path.resolve(SCRIPTS_DIR, `${cleanSlug}.sh`)
+  const isInsideScriptsDir = scriptPath.startsWith(SCRIPTS_DIR + path.sep)
+  const hasScript = isInsideScriptsDir && fs.existsSync(scriptPath)
+  const pieceMeta = pieces.find((p) => p.slug === cleanSlug)
 
   if (!hasScript && !pieceMeta) {
-    throw new Error(`Unknown animation slug: "${slug}". Call search_animated_library to find valid slugs.`)
+    throw new Error(`Unknown animation slug: "${cleanSlug}". Call search_animated_library to find valid slugs.`)
   }
 
   // Check if bash curl script format requested
   const normFormat = String(format || 'text').toLowerCase().trim()
   if (normFormat === 'curl_script' || normFormat === 'curl' || normFormat === 'bash' || normFormat === 'script') {
-    return `curl -sSL https://asciipro.vercel.app/ascii-art/scripts/${slug}.sh | bash`
+    return `curl -sSL https://asciipro.vercel.app/ascii-art/scripts/${cleanSlug}.sh | bash`
   }
 
   const frames = []
@@ -636,13 +829,12 @@ export function getAnimationFrames(slug, options = {}) {
 // Developer Code Export Generator
 // -------------------------------------------------------------
 export function exportDeveloperCode(asciiText, target = 'react', options = {}) {
-  const {
-    componentName = 'AsciiArt',
-    fgColor = '#00f0ff',
-    bgColor = '#05050c',
-  } = options
+  const rawName = String(options.componentName ?? 'AsciiArt').trim()
+  const componentName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(rawName) ? rawName : 'AsciiArt'
+  const fgColor = sanitizeCssColor(options.fgColor, '#00f0ff')
+  const bgColor = sanitizeCssColor(options.bgColor, '#05050c')
 
-  const safeRaw = String(asciiText ?? '')
+  const safeRaw = String(asciiText ?? '').slice(0, 200_000)
   const safeText = safeRaw.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$')
   const normTarget = String(target || 'react').toLowerCase().trim()
 
@@ -709,13 +901,18 @@ if __name__ == "__main__":
   }
 
   if (normTarget === 'cpp' || normTarget === 'c++' || normTarget === 'c') {
+    let delim = 'ASCII_STUDIO'
+    let suffix = 1
+    while (safeRaw.includes(`)${delim}"`)) {
+      delim = `ASCII_STUDIO_${suffix++}`
+    }
     return `// Generated by ASCII Studio (https://asciipro.vercel.app)
 #ifndef ASCII_STUDIO_ART_H
 #define ASCII_STUDIO_ART_H
 
-static const char ASCII_ART[] = R"ASCII_STUDIO(
+static const char ASCII_ART[] = R"${delim}(
 ${safeRaw}
-)ASCII_STUDIO";
+)${delim}";
 
 #endif // ASCII_STUDIO_ART_H
 `
@@ -729,18 +926,17 @@ ${safeRaw}
 // -------------------------------------------------------------
 export function renderMathVisualizer(type = 'mandelbrot', options = {}) {
   const {
-    cols = 80,
-    rows = 40,
-    colormap = 'matrix',
     format = 'ansi',
     params = {},
   } = options
+  const cols = clampInt(options.cols, 10, 200, 80)
+  const rows = clampInt(options.rows, 4, 100, 40)
 
   const normType = String(type || 'mandelbrot').toLowerCase().trim()
-  const zoom = params.zoom || 1.0
-  const panX = params.panX || (normType === 'mandelbrot' ? -0.5 : 0)
-  const panY = params.panY || 0
-  const maxIter = params.iterations || 60
+  const zoom = Math.max(0.05, Math.min(1000, Number(params.zoom) || 1.0))
+  const panX = Number(params.panX) || (normType === 'mandelbrot' ? -0.5 : 0)
+  const panY = Number(params.panY) || 0
+  const maxIter = clampInt(params.iterations, 10, 256, 60)
   const ramp = ' .:-=+*#%@'
 
   const lines = []
@@ -876,7 +1072,7 @@ export function renderMathVisualizer(type = 'mandelbrot', options = {}) {
       if (Math.sin(i * 1.618) > 0.72) current[i] = 1
     }
 
-    const steps = params.steps || 6
+    const steps = clampInt(params.steps, 1, 80, 6)
     for (let s = 0; s < steps; s++) {
       const next = new Uint8Array(gridW * gridH)
       for (let y = 0; y < gridH; y++) {
@@ -1055,7 +1251,7 @@ export function renderMockupVisualizer(mockup = 'phone-wallpaper', options = {})
     throw new Error(`Unknown mockup "${mockup}". Supported: ${validMockups.join(', ')}`)
   }
 
-  const artLines = artText.split('\n')
+  const artLines = String(artText ?? '').slice(0, 50_000).split('\n').slice(0, 120)
   const artW = Math.max(...artLines.map((l) => l.length), 20)
   const boxW = Math.max(artW + 8, 70)
 
@@ -1369,52 +1565,55 @@ export const MCP_RESOURCES = [
 // -------------------------------------------------------------
 // MCP Server Stdio JSON-RPC 2.0 Loop
 // -------------------------------------------------------------
-export async function handleToolCall(name, args) {
+export async function handleToolCall(name, args, context = {}) {
+  const safeArgs = args && typeof args === 'object' ? args : {}
   if (name === 'convert_image_to_ascii') {
-    const img = await loadSourceImage(args.source)
-    const result = renderImageToAscii(img, args)
+    const img = await loadSourceImage(safeArgs.source, {
+      allowLocalFiles: context.allowLocalFiles !== false,
+    })
+    const result = renderImageToAscii(img, safeArgs)
     return {
       content: [{ type: 'text', text: result }],
     }
   }
 
   if (name === 'generate_ascii_banner') {
-    const result = generateAsciiBanner(args.text, args)
+    const result = generateAsciiBanner(safeArgs.text, safeArgs)
     return {
       content: [{ type: 'text', text: result }],
     }
   }
 
   if (name === 'search_animated_library') {
-    const results = searchAnimatedLibrary(args.query, args.category, args.limit)
+    const results = searchAnimatedLibrary(safeArgs.query, safeArgs.category, safeArgs.limit)
     return {
       content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
     }
   }
 
   if (name === 'get_animation_frames') {
-    const result = getAnimationFrames(args.slug, args)
+    const result = getAnimationFrames(safeArgs.slug, safeArgs)
     return {
       content: [{ type: 'text', text: result }],
     }
   }
 
   if (name === 'export_developer_code') {
-    const code = exportDeveloperCode(args.asciiText, args.target, args)
+    const code = exportDeveloperCode(safeArgs.asciiText, safeArgs.target, safeArgs)
     return {
       content: [{ type: 'text', text: code }],
     }
   }
 
   if (name === 'render_math_visualizer') {
-    const result = renderMathVisualizer(args.type, args)
+    const result = renderMathVisualizer(safeArgs.type, safeArgs)
     return {
       content: [{ type: 'text', text: result }],
     }
   }
 
   if (name === 'render_mockup_visualizer') {
-    const result = renderMockupVisualizer(args.mockup, args)
+    const result = renderMockupVisualizer(safeArgs.mockup, safeArgs)
     return {
       content: [{ type: 'text', text: result }],
     }
@@ -1479,7 +1678,7 @@ export function handleResourceRead(uri) {
   throw new Error(`Unknown resource: ${uri}`)
 }
 
-export async function processJsonRpcMessage(msg) {
+export async function processJsonRpcMessage(msg, context = {}) {
   if (!msg || typeof msg !== 'object') {
     return {
       jsonrpc: '2.0',
@@ -1511,7 +1710,7 @@ export async function processJsonRpcMessage(msg) {
         },
         serverInfo: {
           name: 'asciipro-mcp-server',
-          version: '3.1.0',
+          version: '3.2.0',
           homepage: 'https://asciipro.vercel.app',
         },
       },
@@ -1536,7 +1735,7 @@ export async function processJsonRpcMessage(msg) {
 
   if (method === 'tools/call') {
     try {
-      const res = await handleToolCall(params?.name, params?.arguments || {})
+      const res = await handleToolCall(params?.name, params?.arguments || {}, context)
       return { jsonrpc: '2.0', id, result: res }
     } catch (err) {
       return {

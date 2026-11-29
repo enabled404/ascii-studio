@@ -1883,6 +1883,11 @@ export async function loadPieceRenderer(slug: string): Promise<{ meta: AnimatedP
     }
   }
 
+  // Validate slug strictly before dynamic module import to prevent path traversal
+  if (!/^[a-z0-9-]+$/i.test(slug)) {
+    throw new Error(`Invalid animation piece slug: "${slug}"`)
+  }
+
   // Load from static pieces folder
   try {
     const mod = await import(/* @vite-ignore */ `/ascii-art/pieces/${slug}.js`)
