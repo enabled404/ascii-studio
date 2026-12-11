@@ -26,6 +26,14 @@ export function modeRamp(mode: ModeId): string | null {
   return MODE_RAMPS[mode] ?? null
 }
 
+/** Resolve the active character ramp for a Settings object, honoring customRamp. */
+export function resolveCharRamp(s: Settings): string {
+  if (s.charSet === 'custom' && typeof s.customRamp === 'string' && s.customRamp.length >= 2) {
+    return s.customRamp
+  }
+  return CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+}
+
 function hash2(x: number, y: number): number {
   let h = (x * 374761393 + y * 668265263) | 0
   h = Math.imul(h ^ (h >>> 13), 1274126177)
@@ -92,7 +100,7 @@ function charFor(lum: number, ramp: string): string {
 
 /** Plain-text art (TXT export / clipboard). Always available, uses the char ramp. */
 export function textArt(grid: Grid, s: Settings, stamps?: Map<string, { char: string; color?: string }>): string {
-  const ramp = modeRamp(s.mode) ?? CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+  const ramp = modeRamp(s.mode) ?? resolveCharRamp(s)
   if (s.mode === 'braille' || s.mode === 'braille-dense') {
     return brailleText(grid, stamps)
   }
@@ -186,7 +194,7 @@ export function htmlArt(grid: Grid, s: Settings, stamps?: Map<string, { char: st
       body += '<br>\n'
     }
   } else {
-    const ramp = modeRamp(s.mode) ?? CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+    const ramp = modeRamp(s.mode) ?? resolveCharRamp(s)
     for (let y = 0; y < grid.rows; y++) {
       for (let x = 0; x < grid.cols; x++) {
         const cell = grid.cells[y * grid.cols + x]
@@ -275,7 +283,7 @@ function renderPhysicsParticles(
   charCols: number,
   charRows: number,
 ): void {
-  const ramp = modeRamp(s.mode) ?? CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+  const ramp = modeRamp(s.mode) ?? resolveCharRamp(s)
   const key = `${charCols}x${charRows}x${out.width}x${out.height}`
   const now = opts.time ?? 0
 
@@ -425,7 +433,7 @@ export function renderGrid(
       ctx.fillRect(0, 0, out.width, out.height)
     }
 
-    const ramp = CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+    const ramp = resolveCharRamp(s)
     const blocks = CHAR_RAMPS.blocks.chars
 
     switch (s.mode) {
@@ -2540,7 +2548,7 @@ export function svgArt(grid: Grid, s: Settings, stamps?: Map<string, { char: str
   } else if (isTextMode(s.mode)) {
     width = Math.round(grid.cols * charW)
     height = Math.round(grid.rows * charH)
-    const ramp = modeRamp(s.mode) ?? CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+    const ramp = modeRamp(s.mode) ?? resolveCharRamp(s)
     for (let y = 0; y < grid.rows; y++) {
       const yPos = (y + 1) * charH - 3
       for (let x = 0; x < grid.cols; x++) {
@@ -2664,7 +2672,7 @@ export function ansiArt(grid: Grid, s: Settings, stamps?: Map<string, { char: st
       lines.push(line)
     }
   } else if (isTextMode(s.mode)) {
-    const ramp = modeRamp(s.mode) ?? CHAR_RAMPS[s.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+    const ramp = modeRamp(s.mode) ?? resolveCharRamp(s)
     for (let y = 0; y < grid.rows; y++) {
       let line = ''
       for (let x = 0; x < grid.cols; x++) {

@@ -2,6 +2,24 @@
 
 All notable changes to **ASCII Studio** are documented in this file.
 
+## [3.3.0] - 2026-12-12
+
+### Added
+- **Resilient Preset Engine (IndexedDB + LocalStorage + Cross-Tab Sync)**: Rebuilt user preset persistence on a dual-layer IndexedDB + `localStorage` mirror with explicit storage health reporting (zero silent quota failures), `BroadcastChannel` cross-tab sync, and debounced auto-draft recovery across accidental page reloads.
+- **Quick-Save Preset Modal (`⌘S` / `Ctrl+S`)**: Save current Studio looks from anywhere via keyboard shortcut, the Stage Bar `Save Preset` button, or Command Palette (`⌘K`) with live visual preview thumbnails and settings pills.
+- **Full Preset Lifecycle Controls**: Visual thumbnail cards, active preset & modified ("Unsaved tweaks") detection, one-click `Update` overwrite, inline rename, duplicate, per-preset compact share link copy, single-preset `.json` export, drag-and-drop `.json` preset import, and **Undo** restoration in delete/overwrite toasts.
+- **Custom Character Ramp Persistence**: Saved custom ramps (`customRamp`) now persist inside user presets, workspace drafts, undo history, and shareable links.
+- **Live Panel Tab Badges & Upgraded Studio Controls**: Live active counts on `Effects`, `Presets`, and `Layers` tabs, active 3D lighting dot, tactile progress-filled sliders with double-click / `↺` reset to default, and editable hex inputs on color pickers.
+
+### Changed
+- **Compact Sparse Share URLs (~90% Shorter)**: Share links now serialize only active differences from defaults, shrinking typical links from ~4,075 characters to ~160–400 characters while maintaining full backward compatibility with legacy full payloads and pasted `#s=` URLs.
+- **Presets Tab & Canvas-First Mobile Studio**: Renamed the `Recipes` tab to `Presets` for instant discoverability, fixed mobile Studio CSS Grid horizontal overflow on `390px` screens, reordered mobile Studio to display the live canvas first, and expanded touch action targets to 44px on coarse-pointer devices.
+
+### Fixed
+- **Deep Sanitization on Preset & Recipe Load**: Deep-merging partial, older, or imported presets onto `DEFAULT_SETTINGS` prevents crashes when `fx`, `focusMask`, `audioReactive`, `lights`, or `layers` keys are missing.
+- **Clean Recipe Switching**: Applying a curated recipe now resets cleanly from defaults so previous color modes and post-effects never bleed into the new recipe.
+- **Toast Timer Race & Hash Navigation**: Fixed premature toast dismissal on rapid actions (with hover/focus pause and accessible dismiss/Undo controls), iOS Safari `.json` file picker filtering, and same-document `#studio` / `#s=` hash navigation.
+
 ## [3.2.0] - 2026-11-30
 
 ### Added

@@ -7,6 +7,7 @@ import { sampleGrid, type Grid } from './image'
 import type { Settings } from '../types'
 import { renderGrid, textArt, htmlArt, svgArt, ansiArt, markdownArt, jsonGrid, sampleDims, renderTextLayers } from './render'
 import { applyEffects } from './effects'
+import { mergeAndSanitizeSettings, parseAnySettingsCode, sparseEncodeObject } from './presets'
 
 /** Yield back to the main thread during heavy multi-frame / batch work to preserve INP. */
 export async function yieldToMain(): Promise<void> {
@@ -37,18 +38,6 @@ function sanitizeZipFilename(name: string): string {
     .filter((seg) => seg && seg !== '.' && seg !== '..')
     .join('_')
   return cleaned || 'file.txt'
-}
-
-/** Recursively strip prototype-pollution keys (__proto__, constructor, prototype). */
-function stripDangerousKeys(val: unknown, depth = 0): unknown {
-  if (depth > 8 || val === null || typeof val !== 'object') return val
-  if (Array.isArray(val)) return val.map((item) => stripDangerousKeys(item, depth + 1))
-  const out: Record<string, unknown> = Object.create(null)
-  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue
-    out[k] = stripDangerousKeys(v, depth + 1)
-  }
-  return { ...out }
 }
 
 export function downloadBlob(blob: Blob, filename: string) {
@@ -373,14 +362,18 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     await navigator.clipboard.writeText(text)
     return
   }
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   const ta = document.createElement('textarea')
   ta.value = text
+  ta.setAttribute('readonly', '')
   ta.style.position = 'fixed'
   ta.style.opacity = '0'
+  ta.style.pointerEvents = 'none'
   document.body.appendChild(ta)
   ta.select()
   document.execCommand('copy')
   ta.remove()
+  previousFocus?.focus({ preventScroll: true })
 }
 
 export async function copyCanvasToClipboard(canvas: HTMLCanvasElement): Promise<void> {
@@ -392,54 +385,21 @@ export async function copyCanvasToClipboard(canvas: HTMLCanvasElement): Promise<
 // ---------- share links & recipe codes ----------
 
 export function encodeSettings(s: Settings): string {
-  const bytes = new TextEncoder().encode(JSON.stringify(s))
+  const compact = sparseEncodeObject(s)
+  const bytes = new TextEncoder().encode(JSON.stringify(compact))
   let bin = ''
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 export function decodeSettings(code: string): Settings | null {
-  try {
-    if (!code || code.length > 64_000) return null
-    const b64 = code.replace(/-/g, '+').replace(/_/g, '/')
-    const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
-    const bin = atob(padded)
-    const bytes = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-    const json = new TextDecoder().decode(bytes)
-    const parsed = JSON.parse(json)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
-    const clean = stripDangerousKeys(parsed) as Partial<Settings>
-    if (typeof clean.bg === 'string') clean.bg = sanitizeExportColor(clean.bg, '#000000')
-    if (typeof clean.fg === 'string') clean.fg = sanitizeExportColor(clean.fg, '#ffffff')
-    if (typeof clean.tint === 'string') clean.tint = sanitizeExportColor(clean.tint, '#00f0ff')
-    if (Array.isArray(clean.lights)) {
-      clean.lights = clean.lights.map((l) =>
-        l && typeof l === 'object'
-          ? { ...l, color: sanitizeExportColor((l as { color?: string }).color, '#00f0ff') }
-          : l,
-      )
-    }
-    if (Array.isArray(clean.layers)) {
-      clean.layers = clean.layers.map((l) =>
-        l && typeof l === 'object'
-          ? {
-              ...l,
-              color: sanitizeExportColor((l as { color?: string }).color, '#ffffff'),
-              bgColor: sanitizeExportColor((l as { bgColor?: string }).bgColor, 'transparent'),
-              borderColor: sanitizeExportColor((l as { borderColor?: string }).borderColor, '#00f0ff'),
-            }
-          : l,
-      )
-    }
-    return clean as Settings
-  } catch {
-    return null
-  }
+  const parsed = parseAnySettingsCode(code)
+  return parsed ? mergeAndSanitizeSettings(parsed) : null
 }
 
 export function shareLink(s: Settings): string {
   const url = new URL(window.location.href)
+  url.search = ''
   url.hash = `s=${encodeSettings(s)}`
   return url.toString()
 }

@@ -198,7 +198,7 @@ export default function CommandPalette({
             placeholder="Search 106+ styles, recipes, presets, or actions…"
             aria-label="Search styles, recipes, presets, and studio actions"
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
               if (e.key === 'ArrowDown') {
                 e.preventDefault()
                 setSelectedIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0))

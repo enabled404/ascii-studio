@@ -28,11 +28,20 @@ try {
   await page.waitForTimeout(600)
   await page.screenshot({ path: 'scripts/shot-prod-dither.png' })
 
-  // Test 3: Recipes on live prod
-  await page.click('.tab >> text=Recipes')
+  // Test 3: Presets & Recipes on live prod (including save + reload persistence + undo)
+  await page.click('.tab[data-tab="recipes"]')
   await page.click('.recipe-card >> text=Game Boy')
   await page.waitForTimeout(600)
+  await page.fill('input[aria-label="Custom preset name"]', 'Prod Smoke Preset')
+  await page.click('button:has-text("+ Save")')
+  await page.waitForTimeout(300)
+  const prodPresetSaved = await page.locator('.user-preset-apply:has-text("Prod Smoke Preset")').isVisible()
+  console.log('LIVE PROD PRESET SAVED:', prodPresetSaved)
   await page.screenshot({ path: 'scripts/shot-prod-recipe.png' })
+  if (prodPresetSaved) {
+    await page.locator('.user-preset-del').first().click()
+    await page.waitForTimeout(200)
+  }
 
   // Test 4: 3D Lighting studio on live prod
   await page.click('.tab >> text=Lighting')
@@ -178,7 +187,7 @@ try {
   await page.screenshot({ path: 'scripts/shot-prod-mobile.png' })
 
   console.log('LIVE PROD PAGE ERRORS:', errors.length ? errors : 'none')
-  const pass = results.ok && lightingVisible && lightHandles > 0 && spectrumVisible && multibandVisible && layersVisible && layersCount > 0 && glyphVisible && toolsVisible && visContainerVisible && mockupCanvasVisible && visCanvasVisible && mcpModalVisible && !overflow && errors.length === 0
+  const pass = results.ok && prodPresetSaved && lightingVisible && lightHandles > 0 && spectrumVisible && multibandVisible && layersVisible && layersCount > 0 && glyphVisible && toolsVisible && visContainerVisible && mockupCanvasVisible && visCanvasVisible && mcpModalVisible && !overflow && errors.length === 0
   console.log(pass ? 'LIVE PROD VERDICT: PASS' : 'LIVE PROD VERDICT: FAIL')
   process.exit(pass ? 0 : 1)
 } finally {

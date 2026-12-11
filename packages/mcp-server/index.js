@@ -1710,7 +1710,7 @@ export async function processJsonRpcMessage(msg, context = {}) {
         },
         serverInfo: {
           name: 'asciipro-mcp-server',
-          version: '3.2.0',
+          version: '3.3.0',
           homepage: 'https://asciipro.vercel.app',
         },
       },

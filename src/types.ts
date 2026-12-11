@@ -112,6 +112,7 @@ export interface Settings {
   edgeEmphasis: number // 0..100
   bgBlur: number // 0..20
   charSet: string // ramp id
+  customRamp?: string // user-defined glyph ramp when charSet === 'custom'
   threshold: number // 0..255
   ditherAlgo: DitherAlgo
   ditherPalette: DitherPalette
@@ -141,6 +142,15 @@ export interface Settings {
   audioReactive: AudioReactive
   lut: LutId
   layers: TextLayer[]
+}
+
+export interface SavedUserPreset {
+  id: string
+  name: string
+  createdAt: number
+  updatedAt: number
+  settings: Settings
+  thumbnail?: string
 }
 
 export interface Recipe {
@@ -230,6 +240,7 @@ export const DEFAULT_SETTINGS: Settings = {
   edgeEmphasis: 0,
   bgBlur: 0,
   charSet: 'standard',
+  customRamp: ' .:-=+*#%@',
   threshold: 128,
   ditherAlgo: 'bayer8',
   ditherPalette: 'original',

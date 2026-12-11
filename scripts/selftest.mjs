@@ -104,22 +104,155 @@ try {
   await page.waitForTimeout(600)
   await page.screenshot({ path: 'scripts/shot-dither.png' })
 
-  // apply the Game Boy recipe, test saving/deleting a custom preset, and screenshot
-  await page.click('.tab >> text=Recipes')
+  // verify sparse share URL compactness & customRamp roundtrip
+  console.log('SPARSE SHARE LINK LEN:', results.shareLinkLen, 'SPARSE CODE LEN:', results.sparseShareLen, 'ROUNDTRIP OK:', results.sparseRoundtripOk)
+  if (!results.sparseRoundtripOk || !results.shareLinkLen || results.shareLinkLen > 600) {
+    results.ok = false
+    errors.push(`Sparse share link failed or too long: len=${results.shareLinkLen}, roundtrip=${results.sparseRoundtripOk}`)
+  }
+
+  // apply recipes cleanly (verifying zero effect bleed), then run full Presets E2E test
+  await page.click('.tab[data-tab="recipes"]')
+  await page.waitForTimeout(250)
+  await page.click('.recipe-card >> text=Cyber Terminal HUD')
+  await page.waitForTimeout(300)
   await page.click('.recipe-card >> text=Game Boy')
-  await page.waitForTimeout(600)
+  await page.waitForTimeout(500)
   await page.screenshot({ path: 'scripts/shot-gameboy.png' })
+
+  // save preset and confirm thumbnail, active state, duplicate, inline rename, delete + undo, and partial JSON import
   await page.fill('input[aria-label="Custom preset name"]', 'My DMG Look')
   await page.click('button:has-text("+ Save")')
-  await page.waitForTimeout(250)
+  await page.waitForTimeout(300)
   const savedPresetVisible = await page.locator('.user-preset-apply:has-text("My DMG Look")').isVisible()
-  console.log('CUSTOM USER PRESET SAVED VISIBLE:', savedPresetVisible)
-  if (!savedPresetVisible) {
+  const savedThumbVisible = await page.locator('.user-preset-thumb').first().isVisible()
+  console.log('CUSTOM USER PRESET SAVED VISIBLE:', savedPresetVisible, 'THUMBNAIL VISIBLE:', savedThumbVisible)
+  if (!savedPresetVisible || !savedThumbVisible) {
     results.ok = false
-    errors.push('Custom user preset did not save')
+    errors.push(`Custom user preset or thumbnail missing: visible=${savedPresetVisible}, thumb=${savedThumbVisible}`)
   } else {
-    await page.click('.user-preset-del')
-    await page.waitForTimeout(200)
+    // test Quick-Save modal via stage bar button
+    await page.click('.stage-save-preset-btn')
+    await page.waitForTimeout(250)
+    const quickSaveOpen = await page.evaluate(() => {
+      const d = document.querySelector('dialog.quicksave-dialog')
+      return Boolean(d && d.open)
+    })
+    console.log('QUICK-SAVE NATIVE DIALOG OPEN:', quickSaveOpen)
+    if (!quickSaveOpen) {
+      results.ok = false
+      errors.push('Quick-Save native dialog did not open')
+    } else {
+      await page.fill('input[aria-label="Quick save preset name"]', 'Neon Quick Look')
+      await page.screenshot({ path: 'scripts/shot-quicksave.png' })
+      await page.click('.quicksave-card button:has-text("Save Preset")')
+      await page.waitForTimeout(300)
+    }
+
+    // test inline rename + duplicate + dirty-state update
+    await page.locator('button[aria-label="Rename preset Neon Quick Look"]').click()
+    await page.waitForTimeout(150)
+    const renameInput = page.locator('input[aria-label="Rename preset Neon Quick Look"]')
+    await renameInput.fill('Neon Cyber Renamed')
+    await renameInput.press('Enter')
+    await page.waitForTimeout(250)
+    const renamedVisible = await page.locator('.user-preset-apply:has-text("Neon Cyber Renamed")').isVisible()
+    console.log('PRESET INLINE RENAME VISIBLE:', renamedVisible)
+    if (!renamedVisible) {
+      results.ok = false
+      errors.push('Preset inline rename failed')
+    }
+
+    await page.locator('button[aria-label="Duplicate preset Neon Cyber Renamed"]').click()
+    await page.waitForTimeout(250)
+    const dupVisible = await page.locator('.user-preset-apply:has-text("Neon Cyber Renamed (Copy)")').isVisible()
+    console.log('PRESET DUPLICATE VISIBLE:', dupVisible)
+    if (!dupVisible) {
+      results.ok = false
+      errors.push('Preset duplicate failed')
+    }
+
+    // test partial/legacy JSON import missing fx keys (must not crash!)
+    const partialJson = JSON.stringify({
+      format: 'ascii-studio-presets',
+      presets: [{ name: 'Legacy Minimal Preset', settings: { mode: 'braille', cols: 110, charSet: 'custom', customRamp: ' .:+*#', fx: { scanLines: { enabled: true, intensity: 65 } } } }],
+    })
+    await page.setInputFiles('input[accept*=".json"]', {
+      name: 'legacy-minimal.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(partialJson, 'utf8'),
+    })
+    await page.waitForTimeout(350)
+    const legacyPresetBtn = page.locator('.user-preset-apply:has-text("Legacy Minimal Preset")').first()
+    const legacyVisible = await legacyPresetBtn.isVisible()
+    console.log('PARTIAL LEGACY JSON IMPORT VISIBLE:', legacyVisible)
+    if (!legacyVisible) {
+      results.ok = false
+      errors.push('Partial legacy preset JSON import failed')
+    } else {
+      await legacyPresetBtn.click()
+      await page.waitForTimeout(300)
+      // Verify switching to Effects tab doesn't throw on missing fx keys, toggle vignette to test dirty Update
+      await page.click('.tab[data-tab="effects"]')
+      await page.waitForTimeout(200)
+      await page.click('.fx-row >> text=Vignette')
+      await page.waitForTimeout(200)
+      await page.click('.tab[data-tab="recipes"]')
+      await page.waitForTimeout(250)
+      await page.evaluate(() => { const p = document.querySelector('.panel'); if (p) p.scrollTop = 0 })
+      await page.waitForTimeout(150)
+    }
+
+    await page.screenshot({ path: 'scripts/shot-presets.png' })
+
+    // click Update button on modified active preset and verify clean state
+    const updateBannerBtn = page.locator('.active-preset-banner button:has-text("Update")')
+    const dirtyUpdateVisible = await updateBannerBtn.isVisible()
+    console.log('ACTIVE PRESET MODIFIED UPDATE BUTTON VISIBLE:', dirtyUpdateVisible)
+    if (!dirtyUpdateVisible) {
+      results.ok = false
+      errors.push('Active preset dirty/Update banner button did not appear after tweaking settings')
+    } else {
+      await updateBannerBtn.click()
+      await page.waitForTimeout(250)
+    }
+
+    // test Delete + Undo restore via toast action button
+    const countBeforeDel = await page.locator('.user-preset-card').count()
+    await page.locator('.user-preset-del').first().click()
+    await page.waitForTimeout(250)
+    const undoBtn = page.locator('.toast-action-btn:has-text("Undo")')
+    const undoVisible = await undoBtn.isVisible()
+    console.log('PRESET DELETE UNDO TOAST VISIBLE:', undoVisible)
+    if (undoVisible) {
+      await undoBtn.click()
+      await page.waitForTimeout(250)
+    }
+    const countAfterUndo = await page.locator('.user-preset-card').count()
+    console.log('PRESET COUNT BEFORE DEL / AFTER UNDO:', countBeforeDel, countAfterUndo)
+    if (!undoVisible || countAfterUndo !== countBeforeDel) {
+      results.ok = false
+      errors.push(`Preset delete Undo failed: before=${countBeforeDel}, after=${countAfterUndo}`)
+    }
+
+    // verify IndexedDB + localStorage persistence survives a real page reload!
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.waitForSelector('#selftest-results', { state: 'attached', timeout: 30000 })
+    await page.click('.tab[data-tab="recipes"]')
+    await page.waitForTimeout(400)
+    const persistedCount = await page.locator('.user-preset-card').count()
+    const persistedDmg = await page.locator('.user-preset-apply:has-text("My DMG Look")').isVisible()
+    console.log('PRESETS PERSISTED AFTER RELOAD:', persistedCount, 'MY DMG LOOK:', persistedDmg)
+    if (!persistedDmg || persistedCount < 2) {
+      results.ok = false
+      errors.push(`Saved presets did not persist across reload: count=${persistedCount}`)
+    }
+    // Clean up test presets
+    const delCount = await page.locator('.user-preset-del').count()
+    for (let i = 0; i < delCount; i++) {
+      await page.locator('.user-preset-del').first().click()
+      await page.waitForTimeout(120)
+    }
   }
 
   // banner generator
@@ -240,7 +373,7 @@ try {
   console.log('CLI VISUAL CHECK OK:', cliVisual.length > 50)
   const cliMockup = execSync('node bin/asciipro.js mockup phone-wallpaper', { encoding: 'utf8' })
   console.log('CLI MOCKUP CHECK OK:', cliMockup.includes('MOCKUP SCENE: PHONE-WALLPAPER'))
-  if (!cliVer.includes('3.2.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
+  if (!cliVer.includes('3.3.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
 
   // MCP security regression assertions (LFI, SSRF, Path Traversal, Decompression Bomb, Injection)
   const mcpMod = await import('../packages/mcp-server/index.js')
@@ -660,9 +793,10 @@ try {
     }
   }
 
-  // mobile viewport smoke check
+  // mobile viewport smoke check (scroll back to top of Landing hero)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.waitForTimeout(800)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.waitForTimeout(600)
   const mobileNavHeight = await page.evaluate(() => Math.round(document.querySelector('.landing-nav')?.getBoundingClientRect().height || 999))
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
   console.log('MOBILE NAVBAR HEIGHT (single-row target <= 68px):', mobileNavHeight)
@@ -672,6 +806,19 @@ try {
     errors.push(`Mobile layout issue: navHeight=${mobileNavHeight}px, overflow=${overflow}`)
   }
   await page.screenshot({ path: 'scripts/shot-mobile.png' })
+
+  // mobile Studio workspace smoke check (390x844)
+  await page.goto(`${BASE}/#studio`, { waitUntil: 'networkidle' })
+  await page.waitForTimeout(800)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  const mobileStudioMounted = await page.locator('.topbar').isVisible()
+  const studioMobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)
+  console.log('MOBILE STUDIO MOUNTED:', mobileStudioMounted, 'horizontal overflow:', studioMobileOverflow)
+  if (!mobileStudioMounted || studioMobileOverflow) {
+    results.ok = false
+    errors.push(`Mobile Studio issue: mounted=${mobileStudioMounted}, overflow=${studioMobileOverflow}`)
+  }
+  await page.screenshot({ path: 'scripts/shot-mobile-studio.png' })
 
   console.log('PAGE ERRORS:', errors.length ? errors : 'none')
   await browser.close()

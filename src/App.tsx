@@ -4,7 +4,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Grid } from './engine/image'
 import { sampleGrid, applyLightingToGrid, generateProceduralCanvas, calibrateCharsetDensity } from './engine/image'
-import { renderGrid, sampleDims, textArt, WARP_MODES, isTextMode, resetPhysicsParticles, renderTextLayers } from './engine/render'
+import { renderGrid, sampleDims, textArt, resolveCharRamp, WARP_MODES, isTextMode, resetPhysicsParticles, renderTextLayers } from './engine/render'
 import { applyEffects } from './engine/effects'
 import {
   downloadBlob, downloadText, exportPNG, exportJPG, exportWebP, exportSized, exportGIF, exportHTML,
@@ -13,16 +13,35 @@ import {
   encodeSettings, decodeSettings, shareLink, settingsFromHash,
   createZip, processBatchImagesToZip, type BatchFormat, renderExportCanvas,
 } from './engine/exporters'
+import {
+  MAX_SAVED_PRESETS,
+  buildPresetsExportJson,
+  capturePresetThumbnail,
+  clearWorkspaceDraft,
+  loadPresetsFromIndexedDB,
+  loadPresetsFromLocalStorage,
+  loadWorkspaceDraft,
+  mergeAndSanitizeSettings,
+  mergePresetLists,
+  parseImportedPresets,
+  persistPresets,
+  saveWorkspaceDraft,
+  settingsSignature,
+  subscribePresetSync,
+  type StorageBackend,
+} from './engine/presets'
 import { CATEGORIES, CHAR_RAMPS, DITHER_PALETTES, FX_DEFS, MODES, RECIPES, COLOR_LUTS, LIGHT_PRESETS } from './catalog'
 import {
   DEFAULT_SETTINGS, DEFAULT_FX, cloneSettings,
-  type FxId, type FxState, type ModeId, type Settings, type LutId, type LightSource,
+  type FxId, type FxState, type ModeId, type SavedUserPreset, type Settings, type LutId, type LightSource,
   type TextLayer, type TextBlendMode, type AudioTarget,
 } from './types'
 import { SAMPLES } from './samples'
 import { ColorInput, Section, Select, Slider, Toggle } from './components/Controls'
 import Landing from './components/Landing'
 import NativeDialog from './components/NativeDialog'
+import PresetManager from './components/PresetManager'
+import QuickSavePresetDialog from './components/QuickSavePresetDialog'
 import { audioEngine, type AudioMetrics } from './engine/audio'
 import {
   type AnimatedPieceMeta,
@@ -45,15 +64,15 @@ const VisualizerStudio = lazy(() => import('./components/VisualizerStudio'))
 const McpModal = lazy(() => import('./components/McpModal'))
 const CommandPalette = lazy(() => import('./components/CommandPalette'))
 
-interface SavedUserPreset {
-  id: string
-  name: string
-  createdAt: number
-  settings: Settings
+interface ToastNotice {
+  id: number
+  message: string
+  tone?: 'default' | 'warn'
+  action?: { label: string; onClick: () => void }
+  repeatSuffix: string
 }
 
 const STORAGE_FAVS_KEY = 'ascii-studio:favorites:v1'
-const STORAGE_PRESETS_KEY = 'ascii-studio:presets:v1'
 
 function loadStoredFavorites(): string[] {
   try {
@@ -61,21 +80,6 @@ function loadStoredFavorites(): string[] {
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-function loadStoredPresets(): SavedUserPreset[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_PRESETS_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (p): p is SavedUserPreset =>
-        Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && p.settings && typeof p.settings === 'object'),
-    )
   } catch {
     return []
   }
@@ -162,9 +166,15 @@ function ModeThumb({ mode, label, active, starred, onToggleFavorite, onClick }: 
 }
 
 export default function App() {
+  const isSelftestMode = useMemo(() => new URLSearchParams(window.location.search).has('selftest'), [])
   const [settings, setSettings] = useState<Settings>(() => {
     const fromHash = settingsFromHash()
-    return fromHash ? { ...cloneSettings(DEFAULT_SETTINGS), ...fromHash } : cloneSettings(DEFAULT_SETTINGS)
+    if (fromHash) return mergeAndSanitizeSettings(fromHash)
+    if (!new URLSearchParams(window.location.search).has('selftest')) {
+      const draft = loadWorkspaceDraft()
+      if (draft) return draft
+    }
+    return cloneSettings(DEFAULT_SETTINGS)
   })
   const settingsRef = useRef(settings)
   settingsRef.current = settings
@@ -179,7 +189,10 @@ export default function App() {
     return 'landing'
   })
   const pendingFileRef = useRef<File | null>(null)
-  const [toast, setToast] = useState('')
+  const [toastState, setToastState] = useState<ToastNotice | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+  const toastSeqRef = useRef(0)
+  const lastToastMsgRef = useRef('')
   const [stats, setStats] = useState({ ms: 0, cols: 0, rows: 0, px: 0 })
   const [recording, setRecording] = useState(false)
   const recordingRef = useRef(recording)
@@ -188,9 +201,18 @@ export default function App() {
   const [recipeCode, setRecipeCode] = useState('')
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showCommandPalette, setShowCommandPalette] = useState(false)
+  const [showQuickSave, setShowQuickSave] = useState(false)
+  const [quickSaveThumb, setQuickSaveThumb] = useState<string | undefined>(undefined)
   const [favoriteModes, setFavoriteModes] = useState<string[]>(loadStoredFavorites)
   const [activeStyleCat, setActiveStyleCat] = useState<string>('all')
-  const [userPresets, setUserPresets] = useState<SavedUserPreset[]>(loadStoredPresets)
+  const [userPresets, setUserPresets] = useState<SavedUserPreset[]>(loadPresetsFromLocalStorage)
+  const userPresetsRef = useRef(userPresets)
+  userPresetsRef.current = userPresets
+  const [activePresetId, setActivePresetId] = useState<string | null>(null)
+  const [storageBackend, setStorageBackend] = useState<StorageBackend>(() =>
+    typeof indexedDB !== 'undefined' ? 'indexeddb+localstorage' : 'localstorage',
+  )
+  const [storageError, setStorageError] = useState<string | null>(null)
   const [presetNameInput, setPresetNameInput] = useState('')
   const presetImportRef = useRef<HTMLInputElement>(null)
   const [showDisclaimers, setShowDisclaimers] = useState(false)
@@ -210,7 +232,18 @@ export default function App() {
   useEffect(() => {
     const handleHash = () => {
       const h = window.location.hash
-      if (h === '#animations') {
+      if (h.includes('s=')) {
+        const fromHash = settingsFromHash()
+        if (fromHash) {
+          setSettings(mergeAndSanitizeSettings(fromHash))
+          setActivePresetId(null)
+          setView('studio')
+          return
+        }
+      }
+      if (h === '#studio') {
+        setView('studio')
+      } else if (h === '#animations') {
         setShowAnimatedLibrary(true)
       } else if (h === '#mcp' || h === '#ai') {
         setShowMcpModal(true)
@@ -249,7 +282,7 @@ export default function App() {
   const [synthPrompt, setSynthPrompt] = useState('Cyberpunk Samurai & Matrix Core')
   const [lensPos, setLensPos] = useState({ x: 260, y: 180 })
   const [draggingLens, setDraggingLens] = useState(false)
-  const [customRampText, setCustomRampText] = useState(CHAR_RAMPS.custom.chars)
+  const customRampText = settings.customRamp ?? CHAR_RAMPS.custom.chars
   const [calibratedBreakdown, setCalibratedBreakdown] = useState('')
   const [activeTool, setActiveTool] = useState<'none' | 'mask-brush' | 'mask-erase' | 'stamp'>('none')
   const [maskRadius, setMaskRadius] = useState(40)
@@ -333,10 +366,79 @@ export default function App() {
     setHistTick((v) => v + 1)
   }, [])
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    window.setTimeout(() => setToast(''), 2600)
+  const clearToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+    setToastState(null)
   }, [])
+
+  const scheduleToastDismiss = useCallback((durationMs: number) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null
+      setToastState(null)
+    }, durationMs)
+  }, [])
+
+  const showToast = useCallback((
+    msg: string,
+    opts?: { tone?: 'default' | 'warn'; action?: { label: string; onClick: () => void }; durationMs?: number },
+  ) => {
+    const id = ++toastSeqRef.current
+    const repeatSuffix = lastToastMsgRef.current === msg ? (id % 2 === 0 ? '\u00A0' : '') : ''
+    lastToastMsgRef.current = msg
+    const duration = opts?.durationMs ?? (opts?.action || opts?.tone === 'warn' ? 6500 : 3200)
+    setToastState({ id, message: msg, tone: opts?.tone ?? 'default', action: opts?.action, repeatSuffix })
+    scheduleToastDismiss(duration)
+  }, [scheduleToastDismiss])
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+  }, [])
+
+  // Keep legacy module CHAR_RAMPS.custom.chars synced with settings.customRamp for third-party tools
+  useEffect(() => {
+    if (typeof settings.customRamp === 'string' && settings.customRamp.length >= 2) {
+      CHAR_RAMPS.custom.chars = settings.customRamp
+    }
+  }, [settings.customRamp])
+
+  // Hydrate presets from IndexedDB (primary) + subscribe to cross-tab BroadcastChannel/storage sync
+  useEffect(() => {
+    let alive = true
+    const syncFromStores = async () => {
+      const ls = loadPresetsFromLocalStorage()
+      const idb = await loadPresetsFromIndexedDB()
+      if (!alive) return
+      if (idb !== null) {
+        const merged = mergePresetLists(idb, ls)
+        setUserPresets(merged)
+        setStorageBackend('indexeddb+localstorage')
+        setStorageError(null)
+      } else {
+        setUserPresets(ls)
+      }
+    }
+    void syncFromStores()
+    const unsub = subscribePresetSync(() => {
+      void syncFromStores()
+    })
+    return () => {
+      alive = false
+      unsub()
+    }
+  }, [])
+
+  // Debounced auto-save workspace draft so accidental refreshes never lose unsaved studio tweaks
+  useEffect(() => {
+    if (isSelftestMode) return
+    const timer = window.setTimeout(() => {
+      saveWorkspaceDraft(settings)
+    }, 650)
+    return () => window.clearTimeout(timer)
+  }, [settings, isSelftestMode])
 
   const addTextLayer = useCallback((preset?: Partial<TextLayer>) => {
     const newId = 'layer-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7)
@@ -429,17 +531,17 @@ export default function App() {
     const r = RECIPES.find((x) => x.id === id)
     if (!r) return
     pushHistory(settingsRef.current)
-    setSettings((s) => {
-      const next = cloneSettings(s)
-      const { fx, ...rest } = r.patch as { fx?: Partial<Record<FxId, { enabled: boolean; intensity: number }>> } & Partial<Settings>
-      Object.assign(next, rest)
-      if (fx) {
-        for (const [k, v] of Object.entries(fx)) {
-          next.fx[k as FxId] = { ...next.fx[k as FxId], ...v }
-        }
+    // Start cleanly from DEFAULT_SETTINGS so previous color modes/effects never bleed into the new recipe
+    const next = cloneSettings(DEFAULT_SETTINGS)
+    const { fx, ...rest } = r.patch as { fx?: Partial<Record<FxId, { enabled: boolean; intensity: number }>> } & Partial<Settings>
+    Object.assign(next, rest)
+    if (fx) {
+      for (const [k, v] of Object.entries(fx)) {
+        next.fx[k as FxId] = { ...next.fx[k as FxId], ...v }
       }
-      return next
-    })
+    }
+    setSettings(mergeAndSanitizeSettings(next))
+    setActivePresetId(null)
     showToast(`Recipe applied: ${r.name}`)
   }, [pushHistory, showToast])
 
@@ -1103,6 +1205,8 @@ export default function App() {
   const resetSettings = useCallback(() => {
     pushHistory(settingsRef.current)
     setSettings(cloneSettings(DEFAULT_SETTINGS))
+    setActivePresetId(null)
+    clearWorkspaceDraft()
     showToast('All settings reset to defaults')
   }, [pushHistory, showToast])
 
@@ -1166,14 +1270,203 @@ export default function App() {
   }, [maskInvert, showToast])
 
   const copyShareLink = useCallback(async () => {
-    await copyTextToClipboard(shareLink(settingsRef.current))
-    showToast('Share link copied — it encodes every setting')
+    try {
+      await copyTextToClipboard(shareLink(settingsRef.current))
+      showToast('Compact share link copied — encodes every active setting')
+    } catch {
+      showToast('Clipboard blocked — export a preset JSON instead', { tone: 'warn' })
+    }
   }, [showToast])
 
-  const copyRecipeCode = useCallback(async () => {
-    await copyTextToClipboard(encodeSettings(settingsRef.current))
-    showToast('Recipe code copied — paste it back in Load recipe')
+  const commitPresetList = useCallback((next: SavedUserPreset[]) => {
+    const capped = next.slice(0, MAX_SAVED_PRESETS)
+    userPresetsRef.current = capped
+    setUserPresets(capped)
+    void persistPresets(capped).then((res) => {
+      setStorageBackend(res.backend)
+      setStorageError(res.ok ? null : (res.error ?? 'Local storage unavailable'))
+      if (!res.ok) {
+        showToast(
+          'Saved for this session only (browser storage blocked) — export JSON to keep a backup.',
+          { tone: 'warn' },
+        )
+      }
+    })
   }, [showToast])
+
+  const openQuickSaveDialog = useCallback(() => {
+    setQuickSaveThumb(capturePresetThumbnail(previewRef.current))
+    setView('studio')
+    setShowQuickSave(true)
+  }, [])
+
+  const saveCurrentUserPreset = useCallback((overrideName?: string) => {
+    const rawName = (typeof overrideName === 'string' ? overrideName : presetNameInput).trim()
+    const modeLabel = MODES.find((m) => m.id === settingsRef.current.mode)?.label ?? 'Custom'
+    const name = (rawName || `${modeLabel} Look`).slice(0, 64)
+    const now = Date.now()
+    const cleanSettings = mergeAndSanitizeSettings(settingsRef.current)
+    const thumbnail = capturePresetThumbnail(previewRef.current)
+    const prevList = userPresetsRef.current
+    const existing = prevList.find((p) => p.name.toLowerCase() === name.toLowerCase())
+
+    if (existing) {
+      const updated: SavedUserPreset = {
+        ...existing,
+        name,
+        updatedAt: now,
+        settings: cleanSettings,
+        thumbnail: thumbnail ?? existing.thumbnail,
+      }
+      const next = [updated, ...prevList.filter((p) => p.id !== existing.id)]
+      commitPresetList(next)
+      setActivePresetId(existing.id)
+      setPresetNameInput('')
+      showToast(`Updated preset "${name}"`, {
+        action: {
+          label: 'Undo',
+          onClick: () => {
+            commitPresetList(prevList)
+            showToast(`Restored previous "${existing.name}"`)
+          },
+        },
+      })
+      return
+    }
+
+    const entry: SavedUserPreset = {
+      id: `up-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      settings: cleanSettings,
+      thumbnail,
+    }
+    commitPresetList([entry, ...prevList])
+    setActivePresetId(entry.id)
+    setPresetNameInput('')
+    showToast(`Saved preset "${entry.name}"`)
+  }, [presetNameInput, commitPresetList, showToast])
+
+  const updateUserPreset = useCallback((presetId: string) => {
+    const prevList = userPresetsRef.current
+    const existing = prevList.find((p) => p.id === presetId)
+    if (!existing) return
+    const now = Date.now()
+    const updated: SavedUserPreset = {
+      ...existing,
+      updatedAt: now,
+      settings: mergeAndSanitizeSettings(settingsRef.current),
+      thumbnail: capturePresetThumbnail(previewRef.current) ?? existing.thumbnail,
+    }
+    const next = [updated, ...prevList.filter((p) => p.id !== presetId)]
+    commitPresetList(next)
+    setActivePresetId(presetId)
+    showToast(`Updated preset "${existing.name}"`, {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          commitPresetList(prevList)
+          showToast(`Reverted "${existing.name}"`)
+        },
+      },
+    })
+  }, [commitPresetList, showToast])
+
+  const applyUserPreset = useCallback((presetId: string) => {
+    const found = userPresetsRef.current.find((p) => p.id === presetId)
+    if (!found) return
+    pushHistory(settingsRef.current)
+    const safe = mergeAndSanitizeSettings(found.settings)
+    setSettings(safe)
+    setActivePresetId(found.id)
+    showToast(`Applied preset "${found.name}"`)
+  }, [pushHistory, showToast])
+
+  const renameUserPreset = useCallback((presetId: string, newName: string) => {
+    const clean = newName.trim().slice(0, 64)
+    if (!clean) return
+    const prevList = userPresetsRef.current
+    const existing = prevList.find((p) => p.id === presetId)
+    if (!existing || existing.name === clean) return
+    const next = prevList.map((p) => (p.id === presetId ? { ...p, name: clean, updatedAt: Date.now() } : p))
+    commitPresetList(next)
+    showToast(`Renamed preset to "${clean}"`)
+  }, [commitPresetList, showToast])
+
+  const duplicateUserPreset = useCallback((presetId: string) => {
+    const prevList = userPresetsRef.current
+    const orig = prevList.find((p) => p.id === presetId)
+    if (!orig) return
+    const now = Date.now()
+    const copy: SavedUserPreset = {
+      ...orig,
+      id: `up-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${orig.name} (Copy)`.slice(0, 64),
+      createdAt: now,
+      updatedAt: now,
+      settings: mergeAndSanitizeSettings(orig.settings),
+    }
+    commitPresetList([copy, ...prevList])
+    showToast(`Duplicated "${orig.name}"`)
+  }, [commitPresetList, showToast])
+
+  const deleteUserPreset = useCallback((presetId: string) => {
+    const prevList = userPresetsRef.current
+    const target = prevList.find((p) => p.id === presetId)
+    if (!target) return
+    const next = prevList.filter((p) => p.id !== presetId)
+    commitPresetList(next)
+    setActivePresetId((cur) => (cur === presetId ? null : cur))
+    showToast(`Deleted preset "${target.name}"`, {
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          commitPresetList(prevList)
+          showToast(`Restored preset "${target.name}"`)
+        },
+      },
+    })
+  }, [commitPresetList, showToast])
+
+  const exportUserPresetsJson = useCallback(() => {
+    const list = userPresetsRef.current.length > 0
+      ? userPresetsRef.current
+      : [{
+          id: 'current',
+          name: 'Current Studio Look',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          settings: mergeAndSanitizeSettings(settingsRef.current),
+        }]
+    downloadText(buildPresetsExportJson(list), 'ascii-studio-presets.json', 'application/json')
+    showToast(`Exported ${list.length} preset${list.length === 1 ? '' : 's'} as .json`)
+  }, [showToast])
+
+  const importUserPresetsJson = useCallback(async (file: File, autoApplySingle = false) => {
+    try {
+      const text = await file.text()
+      const baseName = file.name.replace(/\.(json|asciistudio|txt)$/i, '').replace(/[-_]+/g, ' ').trim() || 'Imported Preset'
+      const valid = parseImportedPresets(text, baseName)
+      if (valid.length === 0) {
+        showToast('No valid presets found in that file', { tone: 'warn' })
+        return
+      }
+      commitPresetList([...valid, ...userPresetsRef.current])
+      if (autoApplySingle && valid.length === 1) {
+        pushHistory(settingsRef.current)
+        setSettings(mergeAndSanitizeSettings(valid[0].settings))
+        setActivePresetId(valid[0].id)
+        setTab('recipes')
+        showToast(`Imported & applied "${valid[0].name}"`)
+      } else {
+        setTab('recipes')
+        showToast(`Imported ${valid.length} preset${valid.length === 1 ? '' : 's'}`)
+      }
+    } catch {
+      showToast('Could not parse preset file', { tone: 'warn' })
+    }
+  }, [commitPresetList, pushHistory, showToast])
 
   const handleAudioFileUpload = useCallback(async (file: File) => {
     patch({ audioReactive: { ...settingsRef.current.audioReactive, enabled: true, source: 'file' } })
@@ -1208,13 +1501,39 @@ export default function App() {
   const loadRecipeCode = useCallback(() => {
     const s = decodeSettings(recipeCode.trim())
     if (!s) {
-      showToast('That recipe code did not decode')
+      showToast('Could not decode — paste a share link (#s=…), recipe code, or preset JSON', { tone: 'warn' })
       return
     }
     pushHistory(settingsRef.current)
-    setSettings({ ...cloneSettings(DEFAULT_SETTINGS), ...s })
-    showToast('Recipe code loaded')
+    setSettings(mergeAndSanitizeSettings(s))
+    setActivePresetId(null)
+    setRecipeCode('')
+    showToast('Look loaded into Studio')
   }, [recipeCode, showToast, pushHistory])
+
+  const saveRecipeCodeAsPreset = useCallback(() => {
+    const s = decodeSettings(recipeCode.trim())
+    if (!s) {
+      showToast('Could not decode — paste a share link (#s=…), recipe code, or preset JSON', { tone: 'warn' })
+      return
+    }
+    const clean = mergeAndSanitizeSettings(s)
+    pushHistory(settingsRef.current)
+    setSettings(clean)
+    const now = Date.now()
+    const modeLabel = MODES.find((m) => m.id === clean.mode)?.label ?? 'Imported'
+    const entry: SavedUserPreset = {
+      id: `up-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${modeLabel} Shared Look`,
+      createdAt: now,
+      updatedAt: now,
+      settings: clean,
+    }
+    commitPresetList([entry, ...userPresetsRef.current])
+    setActivePresetId(entry.id)
+    setRecipeCode('')
+    showToast(`Loaded & saved "${entry.name}"`)
+  }, [recipeCode, pushHistory, commitPresetList, showToast])
 
   // drag-drop anywhere on the window
   useEffect(() => {
@@ -1244,7 +1563,8 @@ export default function App() {
       if (f.type.startsWith('image/')) loadImageFile(f)
       else if (f.type.startsWith('video/')) loadVideoFile(f)
       else if (f.type.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac)$/i.test(f.name)) void handleAudioFileUpload(f)
-      else showToast('Drop an image, video, or audio file')
+      else if (f.type === 'application/json' || /\.(json|asciistudio)$/i.test(f.name)) void importUserPresetsJson(f, true)
+      else showToast('Drop an image, video, audio track, or .json preset')
     }
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragover', onDragOver)
@@ -1256,7 +1576,7 @@ export default function App() {
       window.removeEventListener('dragleave', onDragLeave)
       window.removeEventListener('drop', onDrop)
     }
-  }, [loadImageFile, loadVideoFile, handleAudioFileUpload, doBatchExport, showToast])
+  }, [loadImageFile, loadVideoFile, handleAudioFileUpload, importUserPresetsJson, doBatchExport, showToast])
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
@@ -1266,12 +1586,17 @@ export default function App() {
     }
   }, [])
 
-  // keyboard shortcuts (including global ⌘K / Ctrl+K Command Palette)
+  // keyboard shortcuts (including global ⌘K Command Palette and ⌘S Quick-Save Preset)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setShowCommandPalette((v) => !v)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        openQuickSaveDialog()
         return
       }
       const t = e.target as HTMLElement | null
@@ -1300,7 +1625,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [doExportPNG, copyText, undo, redo, toggleFullscreen])
+  }, [doExportPNG, copyText, undo, redo, toggleFullscreen, openQuickSaveDialog])
 
   // Update SPA document title cleanly across views (preserve ?selftest=1 status title)
   useEffect(() => {
@@ -1313,7 +1638,7 @@ export default function App() {
     }
   }, [view, settings.mode])
 
-  // Persist favorite styles & user presets locally
+  // Persist favorite styles locally
   const toggleFavoriteMode = useCallback((id: string) => {
     setFavoriteModes((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev]
@@ -1321,87 +1646,6 @@ export default function App() {
       return next
     })
   }, [])
-
-  const saveCurrentUserPreset = useCallback(() => {
-    const label = presetNameInput.trim() || `${MODES.find((m) => m.id === settingsRef.current.mode)?.label ?? 'Custom'} Look`
-    const entry: SavedUserPreset = {
-      id: `up-${Date.now().toString(36)}`,
-      name: label.slice(0, 48),
-      createdAt: Date.now(),
-      settings: cloneSettings(settingsRef.current),
-    }
-    setUserPresets((prev) => {
-      const next = [entry, ...prev].slice(0, 32)
-      try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
-      return next
-    })
-    setPresetNameInput('')
-    showToast(`Saved preset "${entry.name}"`)
-  }, [presetNameInput, showToast])
-
-  const applyUserPreset = useCallback((presetId: string) => {
-    const found = userPresets.find((p) => p.id === presetId)
-    if (!found) return
-    pushHistory(settingsRef.current)
-    setSettings({ ...cloneSettings(DEFAULT_SETTINGS), ...cloneSettings(found.settings) })
-    showToast(`Applied preset "${found.name}"`)
-  }, [userPresets, pushHistory, showToast])
-
-  const deleteUserPreset = useCallback((presetId: string) => {
-    setUserPresets((prev) => {
-      const next = prev.filter((p) => p.id !== presetId)
-      try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
-      return next
-    })
-    showToast('Deleted saved preset')
-  }, [showToast])
-
-  const exportUserPresetsJson = useCallback(() => {
-    const payload = {
-      format: 'ascii-studio-presets',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      presets: userPresets.length > 0
-        ? userPresets
-        : [{ id: 'current', name: 'Current Studio Look', createdAt: Date.now(), settings: settingsRef.current }],
-    }
-    downloadText(JSON.stringify(payload, null, 2), 'ascii-studio-presets.json', 'application/json')
-    showToast('Exported presets JSON file')
-  }, [userPresets, showToast])
-
-  const importUserPresetsJson = useCallback(async (file: File) => {
-    try {
-      const text = await file.text()
-      const parsed = JSON.parse(text)
-      const list = Array.isArray(parsed?.presets) ? parsed.presets : Array.isArray(parsed) ? parsed : [parsed]
-      const valid: SavedUserPreset[] = []
-      for (const item of list.slice(0, 32)) {
-        if (!item || typeof item !== 'object') continue
-        const rawSettings = item.settings && typeof item.settings === 'object' ? item.settings : item
-        const encoded = encodeSettings(rawSettings as Settings)
-        const safe = decodeSettings(encoded)
-        if (!safe) continue
-        valid.push({
-          id: `imp-${Date.now().toString(36)}-${valid.length}`,
-          name: String(item.name || 'Imported Preset').slice(0, 48),
-          createdAt: Date.now(),
-          settings: { ...cloneSettings(DEFAULT_SETTINGS), ...safe },
-        })
-      }
-      if (valid.length === 0) {
-        showToast('No valid presets found in JSON file')
-        return
-      }
-      setUserPresets((prev) => {
-        const next = [...valid, ...prev].slice(0, 32)
-        try { localStorage.setItem(STORAGE_PRESETS_KEY, JSON.stringify(next)) } catch {}
-        return next
-      })
-      showToast(`Imported ${valid.length} preset${valid.length === 1 ? '' : 's'}`)
-    } catch {
-      showToast('Could not parse preset JSON file')
-    }
-  }, [showToast])
 
   // in-browser self-test (?selftest=1): mounts, renders, switches styles, exports
   useEffect(() => {
@@ -1509,6 +1753,26 @@ export default function App() {
         const cal = calibrateCharsetDensity('.-#@')
         results.calibrateOk = cal.sorted.length >= 4
         results.shareLinkLen = shareLink(settingsRef.current).length
+        const customSample = mergeAndSanitizeSettings({
+          mode: 'braille',
+          cols: 140,
+          charSet: 'custom',
+          customRamp: ' .:*#@',
+          fx: { scanLines: { enabled: true, intensity: 72 } },
+        })
+        const sparseCode = encodeSettings(customSample)
+        const roundtrip = decodeSettings(`https://asciipro.vercel.app/#s=${sparseCode}`)
+        results.sparseShareLen = sparseCode.length
+        results.sparseRoundtripOk = Boolean(
+          roundtrip
+          && roundtrip.mode === 'braille'
+          && roundtrip.cols === 140
+          && roundtrip.charSet === 'custom'
+          && roundtrip.customRamp === ' .:*#@'
+          && roundtrip.fx.scanLines.enabled === true
+          && roundtrip.fx.scanLines.intensity === 72
+          && roundtrip.fx.vignette.enabled === false,
+        )
         const donutPiece = NATIVE_PIECES.find((p) => p.meta.slug === 'donut-3d')
         const rickrollPiece = NATIVE_PIECES.find((p) => p.meta.slug === 'rickroll-dance')
         const hologramPiece = NATIVE_PIECES.find((p) => p.meta.slug === 'cyber-hologram')
@@ -1572,7 +1836,34 @@ export default function App() {
     return null
   }, [q, activeStyleCat, favoriteModeObjs])
 
+  const activePreset = useMemo(
+    () => userPresets.find((p) => p.id === activePresetId) ?? null,
+    [userPresets, activePresetId],
+  )
+  const currentSettingsSig = useMemo(() => settingsSignature(settings), [settings])
+  const activePresetDirty = useMemo(
+    () => (activePreset ? settingsSignature(activePreset.settings) !== currentSettingsSig : false),
+    [activePreset, currentSettingsSig],
+  )
+  const activeFxCount = useMemo(
+    () => Object.values(settings.fx).filter((f) => f?.enabled).length,
+    [settings.fx],
+  )
+  const activeLayersCount = useMemo(
+    () => (settings.layers ?? []).filter((l) => l.enabled).length,
+    [settings.layers],
+  )
+
   const commandActions = useMemo(() => [
+    {
+      id: 'act-save-preset',
+      label: 'Save Current Look as Preset',
+      hint: 'Save style, custom ramp, 3D lights, LUT & shaders locally with a visual thumbnail',
+      badge: 'Preset',
+      shortcut: '⌘S',
+      keywords: 'save preset bookmark store look favorite',
+      run: () => openQuickSaveDialog(),
+    },
     {
       id: 'act-animations',
       label: 'Browse 750+ Animated ASCII Library',
@@ -1727,7 +2018,7 @@ export default function App() {
       run: () => openDisclaimers(null),
     },
   ], [
-    source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportPNG,
+    openQuickSaveDialog, source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportPNG,
     doExportSVG, copyText, copyReactComponent, toggleFullscreen, copyShareLink,
     resetSettings, openDisclaimers,
   ])
@@ -2058,7 +2349,7 @@ export default function App() {
           }}
         />
         <input
-          type="file" accept=".json,application/json" ref={presetImportRef} hidden
+          type="file" accept=".json,.asciistudio,application/json,text/plain" ref={presetImportRef} hidden
           onChange={(e) => {
             const f = e.target.files?.[0]
             if (f) void importUserPresetsJson(f)
@@ -2081,6 +2372,7 @@ export default function App() {
           </div>
           <div className="shortcuts-grid">
             <span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>K</kbd> Command Palette</span>
+            <span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>S</kbd> Save Preset</span>
             <span><kbd>E</kbd> Export PNG</span>
             <span><kbd>C</kbd> Copy text art</span>
             <span><kbd>B</kbd> Toggle compare slider</span>
@@ -2119,8 +2411,11 @@ export default function App() {
                 onChange={(e) => setSynthPrompt(e.target.value)}
                 placeholder="e.g. Cyberpunk Samurai, Deep Space Black Hole, Synthwave Outrun..."
                 onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return
-                  if (e.key === 'Enter') handleGenerateProcedural(synthPrompt)
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleGenerateProcedural(synthPrompt)
+                  }
                 }}
               />
               <button type="button" className="btn primary" onClick={() => handleGenerateProcedural(synthPrompt)}>
@@ -2398,7 +2693,7 @@ export default function App() {
                   const row = Math.min(g.rows - 1, Math.max(0, Math.floor(ny * g.rows)))
                   const cell = g.cells[row * g.cols + col]
                   if (cell) {
-                    const ramp = CHAR_RAMPS[settings.charSet]?.chars ?? CHAR_RAMPS.standard.chars
+                    const ramp = resolveCharRamp(settings)
                     const ch = ramp[Math.min(ramp.length - 1, Math.floor(cell.lum * ramp.length))]
                     const hex = `#${((1 << 24) + (cell.r << 16) + (cell.g << 8) + cell.b).toString(16).slice(1)}`
                     setHoverCell({ x: col, y: row, char: ch, hex, lum: Math.round(cell.lum * 100) })
@@ -2607,7 +2902,7 @@ export default function App() {
                 </>
               )}
             </div>
-            {dragOver && <div className="drop-overlay">Drop an image or video to convert</div>}
+            {dragOver && <div className="drop-overlay">Drop an image, video, audio track, or .json preset</div>}
           </div>
 
           {source.kind === 'video' && (
@@ -2870,6 +3165,14 @@ export default function App() {
               </>
             )}
             <button
+              type="button"
+              className={`btn small stage-save-preset-btn ${activePresetDirty ? 'dirty' : ''}`}
+              onClick={openQuickSaveDialog}
+              title={activePreset && activePresetDirty ? `Update "${activePreset.name}" or save new preset (⌘S)` : 'Save current look as a preset (⌘S)'}
+            >
+              {activePreset && activePresetDirty ? '● Update Preset' : '💾 Save Preset'}
+            </button>
+            <button
               className={`btn small ${tab === 'layers' ? 'primary' : ''}`}
               onClick={() => {
                 setTab('layers')
@@ -2898,25 +3201,41 @@ export default function App() {
         </section>
 
         <aside className="panel">
-          <nav className="tabs">
-            {(['tune', 'lighting', 'effects', 'recipes', 'layers', 'export', 'banner', 'tools', 'visualize'] as Tab[]).map((t) => (
-              <button key={t} className={`tab ${tab === t ? 'active' : ''}`} onClick={() => setTab(t)}>
-                {t === 'visualize' ? '🔮 Visualize' : t[0].toUpperCase() + t.slice(1)}
-              </button>
-            ))}
+          <nav className="tabs" aria-label="Studio control panels">
+            {(['tune', 'lighting', 'effects', 'recipes', 'layers', 'export', 'banner', 'tools', 'visualize'] as Tab[]).map((t) => {
+              const label = t === 'visualize' ? '🔮 Visualize' : t === 'recipes' ? 'Presets' : t[0].toUpperCase() + t.slice(1)
+              const count = t === 'effects' ? activeFxCount
+                : t === 'recipes' ? userPresets.length
+                : t === 'layers' ? activeLayersCount
+                : 0
+              const showDot = (t === 'lighting' && settings.lightingEnabled) || (t === 'recipes' && activePresetDirty)
+              return (
+                <button
+                  type="button"
+                  key={t}
+                  data-tab={t}
+                  className={`tab ${tab === t ? 'active' : ''}`}
+                  onClick={() => setTab(t)}
+                >
+                  <span>{label}</span>
+                  {count > 0 && <span className="tab-badge">{count}</span>}
+                  {showDot && <span className={`tab-dot ${t === 'recipes' ? 'warn' : ''}`} aria-hidden="true" />}
+                </button>
+              )
+            })}
           </nav>
 
           {tab === 'tune' && (
             <div className="tab-body">
               <Section title="Tuning">
-                <Slider label="Columns" value={settings.cols} min={40} max={300} step={5} onChange={(v) => patch({ cols: v })} />
-                <Slider label="Contrast" value={settings.contrast} min={0} max={200} onChange={(v) => patch({ contrast: v })} format={(v) => `${v}%`} />
-                <Slider label="Brightness" value={settings.brightness} min={0} max={200} onChange={(v) => patch({ brightness: v })} format={(v) => `${v}%`} />
-                <Slider label="Saturation" value={settings.saturation} min={0} max={200} onChange={(v) => patch({ saturation: v })} format={(v) => `${v}%`} />
-                <Slider label="Gamma" value={settings.gamma} min={0.2} max={3} step={0.05} onChange={(v) => patch({ gamma: v })} format={(v) => v.toFixed(2)} />
-                <Slider label="Edge emphasis" value={settings.edgeEmphasis} min={0} max={100} onChange={(v) => patch({ edgeEmphasis: v })} format={(v) => `${v}%`} />
-                <Slider label="Background blur" value={settings.bgBlur} min={0} max={20} onChange={(v) => patch({ bgBlur: v })} format={(v) => `${v}px`} />
-                <Slider label="Threshold" value={settings.threshold} min={0} max={255} onChange={(v) => patch({ threshold: v })} />
+                <Slider label="Columns" value={settings.cols} defaultValue={DEFAULT_SETTINGS.cols} min={40} max={300} step={5} onChange={(v) => patch({ cols: v })} />
+                <Slider label="Contrast" value={settings.contrast} defaultValue={DEFAULT_SETTINGS.contrast} min={0} max={200} onChange={(v) => patch({ contrast: v })} format={(v) => `${v}%`} />
+                <Slider label="Brightness" value={settings.brightness} defaultValue={DEFAULT_SETTINGS.brightness} min={0} max={200} onChange={(v) => patch({ brightness: v })} format={(v) => `${v}%`} />
+                <Slider label="Saturation" value={settings.saturation} defaultValue={DEFAULT_SETTINGS.saturation} min={0} max={200} onChange={(v) => patch({ saturation: v })} format={(v) => `${v}%`} />
+                <Slider label="Gamma" value={settings.gamma} defaultValue={DEFAULT_SETTINGS.gamma} min={0.2} max={3} step={0.05} onChange={(v) => patch({ gamma: v })} format={(v) => v.toFixed(2)} />
+                <Slider label="Edge emphasis" value={settings.edgeEmphasis} defaultValue={DEFAULT_SETTINGS.edgeEmphasis} min={0} max={100} onChange={(v) => patch({ edgeEmphasis: v })} format={(v) => `${v}%`} />
+                <Slider label="Background blur" value={settings.bgBlur} defaultValue={DEFAULT_SETTINGS.bgBlur} min={0} max={20} onChange={(v) => patch({ bgBlur: v })} format={(v) => `${v}px`} />
+                <Slider label="Threshold" value={settings.threshold} defaultValue={DEFAULT_SETTINGS.threshold} min={0} max={255} onChange={(v) => patch({ threshold: v })} />
               </Section>
               <Section title="Color Grading (LUT)">
                 <Select
@@ -3282,10 +3601,11 @@ export default function App() {
                         className="text-input"
                         type="text"
                         value={customRampText}
+                        aria-label="Custom character ramp"
                         onChange={(e) => {
-                          setCustomRampText(e.target.value)
-                          CHAR_RAMPS.custom.chars = e.target.value || ' '
-                          renderNow(0)
+                          const val = e.target.value
+                          CHAR_RAMPS.custom.chars = val || ' '
+                          patch({ customRamp: val })
                         }}
                       />
                       <button
@@ -3293,12 +3613,11 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           const { sorted, densities } = calibrateCharsetDensity(customRampText)
-                          setCustomRampText(sorted)
                           CHAR_RAMPS.custom.chars = sorted
+                          patch({ customRamp: sorted })
                           const breakdown = densities.map((d) => `${d.char} ${(d.density * 100).toFixed(0)}%`).join(' · ')
                           setCalibratedBreakdown(breakdown)
                           showToast(`Calibrated ${densities.length} glyphs by optical density`)
-                          renderNow(0)
                         }}
                         title="Automatically measure true optical pixel coverage in monospace font and sort from sparse to dense"
                       >
@@ -3503,91 +3822,30 @@ export default function App() {
           )}
 
           {tab === 'recipes' && (
-            <div className="tab-body">
-              <Section title={`My Saved Presets (${userPresets.length})`}>
-                <p className="muted" style={{ marginBottom: 8 }}>
-                  Save your full look (style, tuning, 3D lights, LUT, shaders &amp; layers) locally or share as a JSON pack.
-                </p>
-                <div className="preset-save-row">
-                  <input
-                    className="text-input"
-                    type="text"
-                    value={presetNameInput}
-                    placeholder="Name this look (e.g. Neon CRT)…"
-                    onChange={(e) => setPresetNameInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.nativeEvent.isComposing) return
-                      if (e.key === 'Enter') saveCurrentUserPreset()
-                    }}
-                    aria-label="Custom preset name"
-                  />
-                  <button type="button" className="btn primary small" onClick={saveCurrentUserPreset}>
-                    + Save
-                  </button>
-                </div>
-                {userPresets.length > 0 && (
-                  <div className="user-preset-list">
-                    {userPresets.map((p) => (
-                      <div key={p.id} className="user-preset-row">
-                        <button
-                          type="button"
-                          className="user-preset-apply"
-                          onClick={() => applyUserPreset(p.id)}
-                          title={`Apply saved preset "${p.name}"`}
-                        >
-                          <b>{p.name}</b>
-                          <small>{MODES.find((m) => m.id === p.settings.mode)?.label ?? p.settings.mode}</small>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn small icon-btn user-preset-del"
-                          onClick={() => deleteUserPreset(p.id)}
-                          aria-label={`Delete preset ${p.name}`}
-                          title="Delete preset"
-                        >
-                          ×
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <div className="btn-row">
-                  <button type="button" className="btn small" onClick={exportUserPresetsJson}>
-                    ⬇ Export .json
-                  </button>
-                  <button type="button" className="btn small" onClick={() => presetImportRef.current?.click()}>
-                    ⬆ Import .json
-                  </button>
-                </div>
-              </Section>
-              <Section title={`One-click recipes — ${RECIPES.length} looks, all free`}>
-                <div className="recipe-grid">
-                  {RECIPES.map((r) => (
-                    <button key={r.id} className="recipe-card" onClick={() => applyRecipe(r.id)}>
-                      <b>{r.name}</b>
-                      <small>{r.desc}</small>
-                    </button>
-                  ))}
-                </div>
-              </Section>
-              <Section title="Recipe code">
-                <p className="muted">A recipe code holds your exact settings. Copy it, share it, or paste one back to load it.</p>
-                <div className="btn-row">
-                  <button className="btn" onClick={() => void copyRecipeCode()}>Copy current recipe code</button>
-                </div>
-                <label className="ctl">
-                  <span className="ctl-label">Load a recipe code</span>
-                  <input
-                    className="text-input"
-                    type="text"
-                    value={recipeCode}
-                    placeholder="Paste a recipe code…"
-                    onChange={(e) => setRecipeCode(e.target.value)}
-                  />
-                </label>
-                <button className="btn primary" onClick={loadRecipeCode}>Load recipe</button>
-              </Section>
-            </div>
+            <PresetManager
+              userPresets={userPresets}
+              activePresetId={activePresetId}
+              activePresetDirty={activePresetDirty}
+              storageBackend={storageBackend}
+              storageError={storageError}
+              presetNameInput={presetNameInput}
+              onPresetNameInputChange={setPresetNameInput}
+              onSaveNewPreset={saveCurrentUserPreset}
+              onUpdatePreset={updateUserPreset}
+              onApplyUserPreset={applyUserPreset}
+              onRenameUserPreset={renameUserPreset}
+              onDuplicateUserPreset={duplicateUserPreset}
+              onDeleteUserPreset={deleteUserPreset}
+              onExportAllPresets={exportUserPresetsJson}
+              onTriggerImportPresets={() => presetImportRef.current?.click()}
+              recipeCode={recipeCode}
+              onRecipeCodeChange={setRecipeCode}
+              onLoadRecipeCode={loadRecipeCode}
+              onSaveRecipeCodeAsPreset={saveRecipeCodeAsPreset}
+              onApplyRecipe={applyRecipe}
+              onCopyCurrentShareLink={() => void copyShareLink()}
+              onShowToast={(msg) => showToast(msg)}
+            />
           )}
 
           {tab === 'layers' && (
@@ -4034,8 +4292,8 @@ export default function App() {
                 <ToolsPanel
                   toast={showToast}
                   onApplyRamp={(ramp) => {
-                    setCustomRampText(ramp)
-                    patch({ charSet: 'custom' })
+                    CHAR_RAMPS.custom.chars = ramp || ' '
+                    patch({ charSet: 'custom', customRamp: ramp })
                   }}
                 />
               </Suspense>
@@ -4153,7 +4411,66 @@ export default function App() {
           />
         )}
       </Suspense>
-      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
+      <QuickSavePresetDialog
+        open={showQuickSave}
+        onClose={() => setShowQuickSave(false)}
+        settings={settings}
+        previewThumb={quickSaveThumb}
+        activePreset={activePreset}
+        activePresetDirty={activePresetDirty}
+        storageBackend={storageBackend}
+        onSaveNew={(name) => saveCurrentUserPreset(name)}
+        onUpdateActive={(id) => updateUserPreset(id)}
+        onCopyShareLink={() => void copyShareLink()}
+      />
+      {toastState && (
+        <div
+          className={`toast ${toastState.tone === 'warn' ? 'toast-warn' : ''}`}
+          role={toastState.tone === 'warn' ? 'alert' : 'status'}
+          aria-live="polite"
+          onMouseEnter={() => {
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current)
+              toastTimerRef.current = null
+            }
+          }}
+          onMouseLeave={() => scheduleToastDismiss(toastState.action ? 4500 : 2000)}
+          onFocus={() => {
+            if (toastTimerRef.current !== null) {
+              window.clearTimeout(toastTimerRef.current)
+              toastTimerRef.current = null
+            }
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              scheduleToastDismiss(toastState.action ? 4500 : 2000)
+            }
+          }}
+        >
+          <span className="toast-msg">{toastState.message}{toastState.repeatSuffix}</span>
+          {toastState.action && (
+            <button
+              type="button"
+              className="btn small toast-action-btn"
+              onClick={() => {
+                const fn = toastState.action?.onClick
+                clearToast()
+                fn?.()
+              }}
+            >
+              {toastState.action.label}
+            </button>
+          )}
+          <button
+            type="button"
+            className="toast-close-btn"
+            onClick={clearToast}
+            aria-label="Dismiss notification"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {selftest !== '' && <div id="selftest-results" data-testid="selftest">{selftest}</div>}
     </div>
   )
