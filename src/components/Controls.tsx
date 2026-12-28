@@ -60,6 +60,7 @@ export function Slider(props: {
         max={props.max}
         step={props.step ?? 1}
         value={props.value}
+        aria-valuetext={props.format ? props.format(props.value) : undefined}
         onChange={(e) => props.onChange(Number(e.target.value))}
         onDoubleClick={props.defaultValue !== undefined ? resetToDefault : undefined}
       />

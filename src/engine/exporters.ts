@@ -157,6 +157,168 @@ export function exportSized(
   })
 }
 
+export interface TerminalCardOptions {
+  aspect: '16:9' | '1:1'
+  title: string
+  subtitle: string
+  showWatermark: boolean
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+) {
+  const rad = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + rad, y)
+  ctx.lineTo(x + w - rad, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+  ctx.lineTo(x + w, y + h - rad)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h)
+  ctx.lineTo(x + rad, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad)
+  ctx.lineTo(x, y + rad)
+  ctx.quadraticCurveTo(x, y, x + rad, y)
+  ctx.closePath()
+}
+
+/**
+ * Render a polished, social-ready framed Terminal Showcase Card PNG (1600x900 16:9 or 1200x1200 1:1)
+ * complete with ambient backdrop, macOS/retro terminal window chrome, and high-res artwork.
+ */
+export function exportTerminalCard(
+  grid: Grid,
+  s: Settings,
+  opts: TerminalCardOptions,
+  time: number,
+  src?: HTMLCanvasElement | null,
+  maskCanvas?: HTMLCanvasElement | null,
+  maskInvert = false,
+  stamps?: Map<string, { char: string; color?: string }>,
+): Promise<Blob> {
+  const art = renderExportCanvas(grid, s, 2, time, src, maskCanvas, maskInvert, stamps)
+  const w = opts.aspect === '1:1' ? 1200 : 1600
+  const h = opts.aspect === '1:1' ? 1200 : 900
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const ctx = c.getContext('2d')
+  if (!ctx) throw new Error('Canvas 2D unavailable')
+
+  // Ambient studio backdrop with subtle warm/cool glow
+  const baseGrad = ctx.createLinearGradient(0, 0, w, h)
+  baseGrad.addColorStop(0, '#07070d')
+  baseGrad.addColorStop(0.5, '#0c0d18')
+  baseGrad.addColorStop(1, '#05050a')
+  ctx.fillStyle = baseGrad
+  ctx.fillRect(0, 0, w, h)
+
+  const glow1 = ctx.createRadialGradient(w * 0.18, h * 0.14, 20, w * 0.18, h * 0.14, w * 0.55)
+  glow1.addColorStop(0, 'rgba(242, 101, 34, 0.22)')
+  glow1.addColorStop(1, 'rgba(242, 101, 34, 0)')
+  ctx.fillStyle = glow1
+  ctx.fillRect(0, 0, w, h)
+
+  const glow2 = ctx.createRadialGradient(w * 0.84, h * 0.86, 20, w * 0.84, h * 0.86, w * 0.52)
+  glow2.addColorStop(0, 'rgba(5, 217, 232, 0.16)')
+  glow2.addColorStop(1, 'rgba(5, 217, 232, 0)')
+  ctx.fillStyle = glow2
+  ctx.fillRect(0, 0, w, h)
+
+  // Window geometry
+  const padX = Math.round(w * 0.065)
+  const padY = Math.round(h * 0.075)
+  const winX = padX
+  const winY = padY
+  const winW = w - padX * 2
+  const winH = h - padY * 2 - (opts.showWatermark ? 26 : 0)
+  const headerH = 48
+  const radius = 18
+
+  // Deep elevation shadow
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)'
+  ctx.shadowBlur = 54
+  ctx.shadowOffsetY = 24
+  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
+  ctx.fillStyle = sanitizeExportColor(s.bg, '#040406')
+  ctx.fill()
+  ctx.restore()
+
+  // Clip everything inside window rounded frame
+  ctx.save()
+  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
+  ctx.clip()
+
+  // Terminal background
+  ctx.fillStyle = sanitizeExportColor(s.bg, '#040406')
+  ctx.fillRect(winX, winY, winW, winH)
+
+  // Header bar
+  ctx.fillStyle = '#12131d'
+  ctx.fillRect(winX, winY, winW, headerH)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
+  ctx.fillRect(winX, winY + headerH - 1, winW, 1)
+
+  // macOS traffic-light dots
+  const dotY = winY + headerH / 2
+  const dots = ['#ff5f56', '#ffbd2e', '#27c93f']
+  dots.forEach((col, i) => {
+    ctx.beginPath()
+    ctx.arc(winX + 24 + i * 22, dotY, 6.5, 0, Math.PI * 2)
+    ctx.fillStyle = col
+    ctx.fill()
+  })
+
+  // Header title & subtitle
+  ctx.font = '600 14px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
+  ctx.fillStyle = '#d4d6e6'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(opts.title.slice(0, 56), winX + winW / 2, dotY)
+
+  ctx.font = '500 12px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
+  ctx.fillStyle = '#8b90aa'
+  ctx.textAlign = 'right'
+  ctx.fillText(opts.subtitle.slice(0, 36), winX + winW - 22, dotY)
+
+  // Fit ASCII artwork cleanly inside content area
+  const bodyX = winX + 18
+  const bodyY = winY + headerH + 16
+  const bodyW = winW - 36
+  const bodyH = winH - headerH - 32
+  const scale = Math.min(bodyW / art.width, bodyH / art.height)
+  const dw = art.width * scale
+  const dh = art.height * scale
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(art, bodyX + (bodyW - dw) / 2, bodyY + (bodyH - dh) / 2, dw, dh)
+  ctx.restore()
+
+  // Outer crisp hairline border
+  drawRoundedRectPath(ctx, winX + 0.5, winY + 0.5, winW - 1, winH - 1, radius)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+  ctx.lineWidth = 1.5
+  ctx.stroke()
+
+  // Optional clean subtle footer attribution
+  if (opts.showWatermark) {
+    ctx.font = '600 13px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
+    ctx.fillStyle = 'rgba(236, 236, 241, 0.58)'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('▓▒░ ASCII STUDIO · asciipro.vercel.app', winX + winW - 4, winY + winH + 22)
+  }
+
+  return new Promise((resolve, reject) => {
+    c.toBlob((b) => (b ? resolve(b) : reject(new Error('Terminal card export failed'))), 'image/png')
+  })
+}
+
 /** Animated GIF: re-render the grid across `frames` time steps, yielding between frames for smooth INP. */
 export async function exportGIF(
   grid: Grid,

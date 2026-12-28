@@ -373,7 +373,7 @@ try {
   console.log('CLI VISUAL CHECK OK:', cliVisual.length > 50)
   const cliMockup = execSync('node bin/asciipro.js mockup phone-wallpaper', { encoding: 'utf8' })
   console.log('CLI MOCKUP CHECK OK:', cliMockup.includes('MOCKUP SCENE: PHONE-WALLPAPER'))
-  if (!cliVer.includes('3.3.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
+  if (!cliVer.includes('3.4.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
 
   // MCP security regression assertions (LFI, SSRF, Path Traversal, Decompression Bomb, Injection)
   const mcpMod = await import('../packages/mcp-server/index.js')
@@ -446,13 +446,45 @@ try {
   console.log('STAMP ERASER BUTTON VISIBLE:', eraserVisible)
   if (!eraserVisible) results.ok = false
 
-  // test Export tab Developer & Embed Code buttons
-  await page.click('.tab >> text=Export')
+  // test Effects Studio Shader Combos & Active filter
+  await page.click('.tab[data-tab="effects"]')
+  await page.waitForTimeout(300)
+  await page.click('.fx-combo-btn >> text=CRT Retro')
+  await page.waitForTimeout(300)
+  await page.click('.fx-filter-pills button:has-text("Active")')
+  await page.waitForTimeout(250)
+  const activeFxCards = await page.locator('.fx-row.active').count()
+  console.log('EFFECTS CRT RETRO ACTIVE COUNT:', activeFxCards)
+  if (activeFxCards < 4) {
+    results.ok = false
+    errors.push(`Effects CRT Retro combo expected 4 active shaders, got ${activeFxCards}`)
+  }
+  await page.screenshot({ path: 'scripts/shot-effects.png' })
+
+  // test Export Hub: live specs, Terminal Share Card buttons, Fit Discord, and Developer Code
+  await page.click('.tab[data-tab="export"]')
   await page.waitForTimeout(400)
+  const exportSpecsVisible = await page.locator('.export-specs-card').isVisible()
+  const shareCardWideVisible = await page.locator('button:has-text("Share Card (16:9)")').isVisible()
   const reactExportBtn = page.locator('button:has-text("Copy React Component")')
   const reactBtnVisible = await reactExportBtn.isVisible()
-  console.log('REACT EXPORT BUTTON VISIBLE:', reactBtnVisible)
-  if (!reactBtnVisible) results.ok = false
+  console.log('EXPORT HUB SPECS:', exportSpecsVisible, 'SHARE CARD 16:9:', shareCardWideVisible, 'CARD BYTES:', results.terminalCardBytes, 'REACT BTN:', reactBtnVisible)
+  if (!exportSpecsVisible || !shareCardWideVisible || !reactBtnVisible || !results.terminalCardBytes || results.terminalCardBytes < 10000) {
+    results.ok = false
+    errors.push(`Export hub check failed: specs=${exportSpecsVisible}, card=${shareCardWideVisible}, bytes=${results.terminalCardBytes}`)
+  }
+  await page.screenshot({ path: 'scripts/shot-export.png' })
+  const fitDiscordBtn = page.locator('.fit-discord-btn')
+  if (await fitDiscordBtn.isVisible()) {
+    await fitDiscordBtn.click()
+    await page.waitForTimeout(300)
+    const fitsNow = await page.locator('.discord-pill.ok').isVisible()
+    console.log('FIT DISCORD CLICKED -> FITS NOW:', fitsNow)
+    if (!fitsNow) {
+      results.ok = false
+      errors.push('Fit Discord button did not bring text under 2K char limit')
+    }
+  }
 
   // test AI Prompt Synth generator
   await page.click('.synth-btn')
@@ -724,6 +756,20 @@ try {
   if (sections.gallery < 8 || sections.showcase < 8 || sections.recipes < 8 || sections.faq < 5 || !sections.footer) {
     results.ok = false
     errors.push('landing sections incomplete: ' + JSON.stringify(sections))
+  }
+  // test Landing Hero interactive sample switcher before screenshot
+  const heroScenePills = await page.locator('.hero-sample-pill').count()
+  console.log('HERO SAMPLE PILLS COUNT:', heroScenePills)
+  if (heroScenePills < 4) {
+    results.ok = false
+    errors.push(`Expected >= 4 hero sample pills, found ${heroScenePills}`)
+  } else {
+    await page.click('.hero-sample-pill >> text=City Lights')
+    await page.waitForTimeout(300)
+    await page.click('.hero-sample-pill >> text=Tropical Bloom')
+    await page.waitForTimeout(300)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.waitForTimeout(200)
   }
   await page.screenshot({ path: 'scripts/shot-landing.png', fullPage: false })
 

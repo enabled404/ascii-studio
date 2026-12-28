@@ -7,7 +7,7 @@ import { sampleGrid, applyLightingToGrid, generateProceduralCanvas, calibrateCha
 import { renderGrid, sampleDims, textArt, resolveCharRamp, WARP_MODES, isTextMode, resetPhysicsParticles, renderTextLayers } from './engine/render'
 import { applyEffects } from './engine/effects'
 import {
-  downloadBlob, downloadText, exportPNG, exportJPG, exportWebP, exportSized, exportGIF, exportHTML,
+  downloadBlob, downloadText, exportPNG, exportJPG, exportWebP, exportSized, exportTerminalCard, exportGIF, exportHTML,
   exportTXT, exportSVG, exportANSI, exportMarkdown, exportJSON, recordVideo, copyTextToClipboard, copyCanvasToClipboard,
   exportReactComponent, exportWebComponent, exportPythonScript, exportCHeader,
   encodeSettings, decodeSettings, shareLink, settingsFromHash,
@@ -42,6 +42,7 @@ import Landing from './components/Landing'
 import NativeDialog from './components/NativeDialog'
 import PresetManager from './components/PresetManager'
 import QuickSavePresetDialog from './components/QuickSavePresetDialog'
+import ExportPanel from './components/ExportPanel'
 import { audioEngine, type AudioMetrics } from './engine/audio'
 import {
   type AnimatedPieceMeta,
@@ -71,6 +72,60 @@ interface ToastNotice {
   action?: { label: string; onClick: () => void }
   repeatSuffix: string
 }
+
+const ICONIC_COLOR_THEMES: { id: string; label: string; colorMode: Settings['colorMode']; fg: string; bg: string; tint?: string }[] = [
+  { id: 'matrix', label: 'Matrix', colorMode: 'mono', fg: '#00ff41', bg: '#040805' },
+  { id: 'amber', label: 'Amber P39', colorMode: 'mono', fg: '#ffb000', bg: '#0d0700' },
+  { id: 'cyber', label: 'Cyber Cyan', colorMode: 'duotone', fg: '#00f0ff', bg: '#050514' },
+  { id: 'synth', label: 'Synth Pink', colorMode: 'duotone', fg: '#ff2a6d', bg: '#0d0316' },
+  { id: 'dmg', label: 'Game Boy', colorMode: 'duotone', fg: '#9bbc0f', bg: '#0f380f' },
+  { id: 'paper', label: 'Paper Ink', colorMode: 'mono', fg: '#15151a', bg: '#f4f0e6' },
+  { id: 'ice', label: 'Phosphor Ice', colorMode: 'duotone', fg: '#a8f0ff', bg: '#030a14' },
+  { id: 'crimson', label: 'Crimson HUD', colorMode: 'mono', fg: '#ff3344', bg: '#0b0204' },
+]
+
+const SHADER_COMBOS: { id: string; label: string; fx: Partial<Record<FxId, FxState>> }[] = [
+  {
+    id: 'crt-retro',
+    label: '📺 CRT Retro',
+    fx: {
+      crtCurve: { enabled: true, intensity: 45 },
+      scanLines: { enabled: true, intensity: 35 },
+      charBloom: { enabled: true, intensity: 45 },
+      vignette: { enabled: true, intensity: 38 },
+    },
+  },
+  {
+    id: 'cyber-glow',
+    label: '✨ Cyber Glow',
+    fx: {
+      bloom: { enabled: true, intensity: 52 },
+      charChroma: { enabled: true, intensity: 42 },
+      edgeGlow: { enabled: true, intensity: 40 },
+      chromatic: { enabled: true, intensity: 32 },
+    },
+  },
+  {
+    id: 'film-35mm',
+    label: '🎞️ 35mm Film',
+    fx: {
+      filmGrain: { enabled: true, intensity: 38 },
+      filmDust: { enabled: true, intensity: 28 },
+      lightLeak: { enabled: true, intensity: 34 },
+      vignette: { enabled: true, intensity: 42 },
+    },
+  },
+  {
+    id: 'vhs-glitch',
+    label: '📼 VHS Glitch',
+    fx: {
+      vhsTracking: { enabled: true, intensity: 48 },
+      rgbSplit: { enabled: true, intensity: 44 },
+      glitch: { enabled: true, intensity: 36 },
+      noise: { enabled: true, intensity: 24 },
+    },
+  },
+]
 
 const STORAGE_FAVS_KEY = 'ascii-studio:favorites:v1'
 
@@ -193,11 +248,15 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null)
   const toastSeqRef = useRef(0)
   const lastToastMsgRef = useRef('')
-  const [stats, setStats] = useState({ ms: 0, cols: 0, rows: 0, px: 0 })
+  const [stats, setStats] = useState({ ms: 0, cols: 0, rows: 0, px: 0, w: 0, h: 0 })
   const [recording, setRecording] = useState(false)
   const recordingRef = useRef(recording)
   recordingRef.current = recording
   const [exporting, setExporting] = useState(false)
+  const [gifProgress, setGifProgress] = useState<{ current: number; total: number } | null>(null)
+  const [peekOriginal, setPeekOriginal] = useState(false)
+  const [fxQuery, setFxQuery] = useState('')
+  const [fxFilter, setFxFilter] = useState<'all' | 'active'>('all')
   const [recipeCode, setRecipeCode] = useState('')
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [showCommandPalette, setShowCommandPalette] = useState(false)
@@ -901,7 +960,7 @@ export default function App() {
     const nowStats = performance.now()
     if (time === 0 || nowStats - lastStatsRef.current > 250) {
       lastStatsRef.current = nowStats
-      setStats({ ms: Math.round((nowStats - t0) * 10) / 10, cols: grid.cols, rows: grid.rows, px: out.width * out.height })
+      setStats({ ms: Math.round((nowStats - t0) * 10) / 10, cols: grid.cols, rows: grid.rows, px: out.width * out.height, w: out.width, h: out.height })
     }
   }, [audioActive, maskHasContent, maskInvert])
   renderNowRef.current = renderNow
@@ -967,18 +1026,11 @@ export default function App() {
     window.scrollTo(0, 0)
   }, [view])
 
-  // a file picked on the landing page loads once the studio is mounted
+  // a file picked or dropped on the landing page loads once the studio is mounted
   const openWithFile = useCallback((f: File) => {
     pendingFileRef.current = f
     setView('studio')
   }, [])
-  useEffect(() => {
-    if (view === 'studio' && pendingFileRef.current) {
-      const f = pendingFileRef.current
-      pendingFileRef.current = null
-      loadImageFile(f)
-    }
-  }, [view, loadImageFile])
 
   // default sample on first mount
   useEffect(() => {
@@ -986,18 +1038,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // paste to upload
+  // paste to upload (works seamlessly from both Landing and Studio views)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const files = Array.from(e.clipboardData?.files ?? [])
       const f = files[0]
       if (!f) return
+      if (view === 'landing') {
+        if (f.type.startsWith('image/') || f.type.startsWith('video/')) openWithFile(f)
+        return
+      }
       if (f.type.startsWith('image/')) loadImageFile(f)
       else if (f.type.startsWith('video/')) loadVideoFile(f)
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [loadImageFile, loadVideoFile])
+  }, [view, openWithFile, loadImageFile, loadVideoFile])
 
   useEffect(() => () => stopWebcam(), [stopWebcam])
 
@@ -1076,11 +1132,43 @@ export default function App() {
     }
   }, [withGrid, showToast, maskHasContent, maskInvert])
 
-  const doExportGIF = useCallback(async () => {
+  const doExportTerminalCard = useCallback(async (aspect: '16:9' | '1:1', showWatermark: boolean) => {
     setExporting(true)
     try {
       const mCanvas = maskHasContent ? maskCanvasRef.current : null
-      const blob = await withGrid((g) => exportGIF(g, settingsRef.current, 12, 100, srcCanvasRef.current, mCanvas, maskInvert, stampsRef.current))
+      const modeName = MODES.find((m) => m.id === settingsRef.current.mode)?.label ?? settingsRef.current.mode
+      const gCur = gridRef.current
+      const subtitle = gCur ? `${modeName} · ${gCur.cols}×${gCur.rows}` : modeName
+      const blob = await withGrid((g) => exportTerminalCard(
+        g,
+        settingsRef.current,
+        { aspect, title: `ascii-studio — ${source.name}`, subtitle, showWatermark },
+        0,
+        srcCanvasRef.current,
+        mCanvas,
+        maskInvert,
+        stampsRef.current,
+      ))
+      if (blob) {
+        downloadBlob(blob, `ascii-studio-card-${aspect === '1:1' ? 'square' : 'wide'}.png`)
+        showToast(`Terminal Share Card (${aspect}) exported!`)
+      }
+    } catch (e) {
+      showToast(`Share card export failed: ${e instanceof Error ? e.message : 'unknown error'}`)
+    } finally {
+      setExporting(false)
+    }
+  }, [withGrid, showToast, maskHasContent, maskInvert, source.name])
+
+  const doExportGIF = useCallback(async () => {
+    setExporting(true)
+    setGifProgress({ current: 0, total: 12 })
+    try {
+      const mCanvas = maskHasContent ? maskCanvasRef.current : null
+      const blob = await withGrid((g) => exportGIF(
+        g, settingsRef.current, 12, 100, srcCanvasRef.current, mCanvas, maskInvert, stampsRef.current,
+        (current, total) => setGifProgress({ current, total }),
+      ))
       if (blob) {
         downloadBlob(blob, 'ascii-studio.gif')
         showToast('Animated GIF exported (12 frames)')
@@ -1088,6 +1176,7 @@ export default function App() {
     } catch (e) {
       showToast(`GIF export failed: ${e instanceof Error ? e.message : 'unknown error'}`)
     } finally {
+      setGifProgress(null)
       setExporting(false)
     }
   }, [withGrid, showToast, maskHasContent, maskInvert])
@@ -1107,7 +1196,37 @@ export default function App() {
     } finally {
       setRecording(false)
     }
-  }, [showToast, recordDuration])
+  }, [showToast, recordDuration, audioActive])
+
+  const fitDiscordCols = useCallback(() => {
+    const src = srcCanvasRef.current
+    const aspect = src && src.height > 0 ? src.width / src.height : 1.5
+    const mode = settingsRef.current.mode
+    const isBraille = mode === 'braille' || mode === 'braille-dense'
+    let targetCols = 24
+    for (let c = 90; c >= 24; c--) {
+      const d = sampleDims(c, aspect, mode)
+      const chCols = isBraille ? Math.floor(d.cols / 2) : d.cols
+      const chRows = isBraille ? Math.floor(d.rows / 4) : d.rows
+      if (chCols * chRows + chRows <= 1940) {
+        targetCols = c
+        break
+      }
+    }
+    pushHistory(settingsRef.current)
+    patch({ cols: targetCols })
+    showToast(`Adjusted to ${targetCols} columns to fit inside a Discord message`)
+  }, [pushHistory, patch, showToast])
+
+  const applyShaderCombo = useCallback((combo: (typeof SHADER_COMBOS)[number]) => {
+    pushHistory(settingsRef.current)
+    const nextFx = cloneSettings(DEFAULT_SETTINGS).fx
+    for (const [k, v] of Object.entries(combo.fx)) {
+      if (v) nextFx[k as FxId] = { ...v }
+    }
+    setSettings((s) => ({ ...s, fx: nextFx }))
+    showToast(`Applied shader stack: ${combo.label}`)
+  }, [pushHistory, showToast])
 
   const doExportSVG = useCallback(() => {
     const g = gridRef.current
@@ -1535,6 +1654,17 @@ export default function App() {
     showToast(`Loaded & saved "${entry.name}"`)
   }, [recipeCode, pushHistory, commitPresetList, showToast])
 
+  // Process file picked, dropped, or pasted on Landing once Studio mounts (supports image, video, and JSON presets)
+  useEffect(() => {
+    if (view === 'studio' && pendingFileRef.current) {
+      const f = pendingFileRef.current
+      pendingFileRef.current = null
+      if (f.type.startsWith('video/')) loadVideoFile(f)
+      else if (f.type === 'application/json' || /\.(json|asciistudio)$/i.test(f.name)) void importUserPresetsJson(f, true)
+      else loadImageFile(f)
+    }
+  }, [view, loadImageFile, loadVideoFile, importUserPresetsJson])
+
   // drag-drop anywhere on the window
   useEffect(() => {
     const hasFile = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
@@ -1586,9 +1716,13 @@ export default function App() {
     }
   }, [])
 
-  // keyboard shortcuts (including global ⌘K Command Palette and ⌘S Quick-Save Preset)
+  // keyboard shortcuts (including global ⌘K Command Palette, ⌘S Quick-Save, Space hold-to-peek, Esc library close)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showAnimatedLibrary) {
+        setShowAnimatedLibrary(false)
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setShowCommandPalette((v) => !v)
@@ -1600,7 +1734,12 @@ export default function App() {
         return
       }
       const t = e.target as HTMLElement | null
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && view === 'studio' && t?.tagName !== 'BUTTON') {
+        e.preventDefault()
+        if (!e.repeat) setPeekOriginal(true)
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase()
         if (k === 'z' && !e.shiftKey) {
@@ -1619,13 +1758,23 @@ export default function App() {
       else if (k === 'b') setCompare((v) => !v)
       else if (k === '?') setShowShortcuts((v) => !v)
       else if (k === 'f') toggleFullscreen()
-      else if (k === '+' || k === '=') setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))
+      else if (k === '+' || k === '=') setZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))
       else if (k === '-') setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))
       else if (k === '0') setZoom(1)
     }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setPeekOriginal(false)
+    }
+    const onBlur = () => setPeekOriginal(false)
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [doExportPNG, copyText, undo, redo, toggleFullscreen, openQuickSaveDialog])
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [doExportPNG, copyText, undo, redo, toggleFullscreen, openQuickSaveDialog, showAnimatedLibrary, view])
 
   // Update SPA document title cleanly across views (preserve ?selftest=1 status title)
   useEffect(() => {
@@ -1709,6 +1858,14 @@ export default function App() {
           results.webpBlobBytes = webp.size
           const sized = await exportSized(g, settingsRef.current, 1920, 1080, 0, srcCanvasRef.current)
           results.sizedBlobBytes = sized.size
+          const card = await exportTerminalCard(
+            g,
+            settingsRef.current,
+            { aspect: '16:9', title: 'ascii-studio — Tropical Bloom', subtitle: 'Characters · 180×72', showWatermark: false },
+            0,
+            srcCanvasRef.current,
+          )
+          results.terminalCardBytes = card.size
           results.svgLen = exportSVG(g, settingsRef.current).length
           results.ansiLen = exportANSI(g, settingsRef.current).length
           results.markdownLen = exportMarkdown(g, settingsRef.current).length
@@ -1933,6 +2090,14 @@ export default function App() {
       },
     },
     {
+      id: 'act-export-card',
+      label: 'Export Terminal Share Card (16:9 PNG)',
+      hint: 'Framed dark terminal showcase poster ready for X/Twitter, Reddit & Discord',
+      badge: 'Share',
+      keywords: 'social card twitter x reddit screenshot frame poster',
+      run: () => { setView('studio'); void doExportTerminalCard('16:9', false) },
+    },
+    {
       id: 'act-export-4k',
       label: 'Export 4K Ultra-HD PNG',
       hint: 'Download 4× resolution PNG render with lighting, shaders & text layers',
@@ -2018,7 +2183,7 @@ export default function App() {
       run: () => openDisclaimers(null),
     },
   ], [
-    openQuickSaveDialog, source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportPNG,
+    openQuickSaveDialog, source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportTerminalCard, doExportPNG,
     doExportSVG, copyText, copyReactComponent, toggleFullscreen, copyShareLink,
     resetSettings, openDisclaimers,
   ])
@@ -2373,6 +2538,7 @@ export default function App() {
           <div className="shortcuts-grid">
             <span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>K</kbd> Command Palette</span>
             <span><kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>S</kbd> Save Preset</span>
+            <span><kbd>Space</kbd> Hold to peek original</span>
             <span><kbd>E</kbd> Export PNG</span>
             <span><kbd>C</kbd> Copy text art</span>
             <span><kbd>B</kbd> Toggle compare slider</span>
@@ -2635,6 +2801,13 @@ export default function App() {
 
           <div
             className="preview-wrap"
+            onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault()
+                const delta = e.deltaY < 0 ? 0.15 : -0.15
+                setZoom((z) => Math.min(2.5, Math.max(0.5, +(z + delta).toFixed(2))))
+              }
+            }}
             onPointerDown={(e) => {
               if (draggingLight) return
               if (activeTool === 'mask-brush' || activeTool === 'mask-erase') {
@@ -2727,8 +2900,17 @@ export default function App() {
               <canvas
                 ref={previewRef}
                 className="preview-canvas art"
-                style={compare ? { clipPath: `inset(0 0 0 ${comparePos}%)` } : undefined}
+                style={
+                  peekOriginal
+                    ? { opacity: 0, pointerEvents: 'none' }
+                    : compare
+                      ? { clipPath: `inset(0 0 0 ${comparePos}%)` }
+                      : undefined
+                }
               />
+              {peekOriginal && (
+                <span className="peek-badge" aria-live="polite">👁 ORIGINAL (PEEK)</span>
+              )}
               {settings.lightingEnabled && settings.lights.map((l, idx) => {
                 if (!l.enabled) return null
                 return (
@@ -2888,9 +3070,27 @@ export default function App() {
                   </div>
                 )
               })}
-              {compare && (
+              {compare && !peekOriginal && (
                 <>
-                  <div className="compare-divider" style={{ left: `${comparePos}%` }} />
+                  <div
+                    className="compare-divider"
+                    style={{ left: `${comparePos}%` }}
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="Before and after compare position"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={comparePos}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowLeft') {
+                        e.preventDefault()
+                        setComparePos((p) => Math.max(0, p - 5))
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault()
+                        setComparePos((p) => Math.min(100, p + 5))
+                      }
+                    }}
+                  />
                   <span className="compare-tag left">
                     {settings.dualCompare
                       ? (MODES.find((m) => m.id === settings.compareMode)?.label ?? 'Compare Style')
@@ -3042,12 +3242,31 @@ export default function App() {
               </button>
             </span>
             <span className="zoom-controls">
-              <button className="btn small" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} aria-label="Zoom out">−</button>
-              <span className="zoom-label">{Math.round(zoom * 100)}%</span>
-              <button className="btn small" onClick={() => setZoom((z) => Math.min(2, +(z + 0.25).toFixed(2)))} aria-label="Zoom in">+</button>
-              <button className="btn small" onClick={toggleFullscreen} title="Fullscreen (F)">⛶ Fullscreen</button>
+              <button type="button" className="btn small" onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))} aria-label="Zoom out">−</button>
+              <button
+                type="button"
+                className="zoom-label zoom-reset-btn"
+                onClick={() => setZoom(1)}
+                title="Reset zoom to 100% (or press 0, Ctrl+Scroll to zoom)"
+                aria-label={`Zoom ${Math.round(zoom * 100)} percent, click to reset`}
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button type="button" className="btn small" onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.25).toFixed(2)))} aria-label="Zoom in">+</button>
+              <button type="button" className="btn small" onClick={toggleFullscreen} title="Fullscreen (F)">⛶ Fullscreen</button>
             </span>
-            <button className="btn small" onClick={() => setCompare((v) => !v)}>
+            <button
+              type="button"
+              className={`btn small ${peekOriginal ? 'primary' : ''}`}
+              onPointerDown={() => setPeekOriginal(true)}
+              onPointerUp={() => setPeekOriginal(false)}
+              onPointerLeave={() => setPeekOriginal(false)}
+              onPointerCancel={() => setPeekOriginal(false)}
+              title="Press and hold (or hold Spacebar) to peek at the original unedited source"
+            >
+              👁 Peek
+            </button>
+            <button type="button" className="btn small" onClick={() => setCompare((v) => !v)}>
               {compare ? 'Hide compare (B)' : 'Before / after (B)'}
             </button>
             {compare && (
@@ -3228,7 +3447,7 @@ export default function App() {
           {tab === 'tune' && (
             <div className="tab-body">
               <Section title="Tuning">
-                <Slider label="Columns" value={settings.cols} defaultValue={DEFAULT_SETTINGS.cols} min={40} max={300} step={5} onChange={(v) => patch({ cols: v })} />
+                <Slider label="Columns" value={settings.cols} defaultValue={DEFAULT_SETTINGS.cols} min={24} max={300} step={2} onChange={(v) => patch({ cols: v })} />
                 <Slider label="Contrast" value={settings.contrast} defaultValue={DEFAULT_SETTINGS.contrast} min={0} max={200} onChange={(v) => patch({ contrast: v })} format={(v) => `${v}%`} />
                 <Slider label="Brightness" value={settings.brightness} defaultValue={DEFAULT_SETTINGS.brightness} min={0} max={200} onChange={(v) => patch({ brightness: v })} format={(v) => `${v}%`} />
                 <Slider label="Saturation" value={settings.saturation} defaultValue={DEFAULT_SETTINGS.saturation} min={0} max={200} onChange={(v) => patch({ saturation: v })} format={(v) => `${v}%`} />
@@ -3651,6 +3870,34 @@ export default function App() {
                 )}
                 {settings.colorMode === 'tint' && <ColorInput label="Tint" value={settings.tint} onChange={(v) => patch({ tint: v })} />}
                 <ColorInput label="Background" value={settings.bg} onChange={(v) => patch({ bg: v })} />
+                <div className="ctl" style={{ marginTop: 4 }}>
+                  <span className="ctl-label"><span>Quick Terminal Palettes</span></span>
+                  <div className="color-theme-grid" role="group" aria-label="Quick terminal color themes">
+                    {ICONIC_COLOR_THEMES.map((th) => {
+                      const isMatch = settings.colorMode === th.colorMode
+                        && settings.fg.toLowerCase() === th.fg.toLowerCase()
+                        && settings.bg.toLowerCase() === th.bg.toLowerCase()
+                      return (
+                        <button
+                          key={th.id}
+                          type="button"
+                          className={`color-theme-chip ${isMatch ? 'active' : ''}`}
+                          onClick={() => {
+                            pushHistory(settingsRef.current)
+                            patch({ colorMode: th.colorMode, fg: th.fg, bg: th.bg })
+                            showToast(`Applied ${th.label} color theme`)
+                          }}
+                          title={`Apply ${th.label} (${th.fg} on ${th.bg})`}
+                        >
+                          <span className="color-theme-swatch" style={{ background: th.bg, borderColor: th.fg }}>
+                            <span style={{ background: th.fg }} />
+                          </span>
+                          <span>{th.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
                 <Toggle label="Invert" checked={settings.invert} onChange={(v) => patch({ invert: v })} />
               </Section>
               <Section title="Animation">
@@ -3784,39 +4031,103 @@ export default function App() {
           {tab === 'effects' && (
             <div className="tab-body">
               <Section
-                title="Post effects — stack as many as you like"
+                title="Shader Stacks &amp; Post Effects"
                 action={
                   <button
+                    type="button"
                     className="btn small"
+                    disabled={activeFxCount === 0}
                     onClick={() => {
                       pushHistory(settingsRef.current)
                       setSettings((s) => ({ ...s, fx: cloneSettings(DEFAULT_SETTINGS).fx }))
+                      showToast('Cleared all post effects')
                     }}
                   >
-                    Clear all
+                    Clear all{activeFxCount > 0 ? ` (${activeFxCount})` : ''}
                   </button>
                 }
               >
-                {FX_DEFS.map((fx) => (
-                  <div key={fx.id} className="fx-row">
-                    <Toggle
-                      label={fx.label}
-                      hint={fx.blurb}
-                      checked={settings.fx[fx.id as FxId].enabled}
-                      onChange={(v) => patchFx(fx.id as FxId, { enabled: v })}
-                    />
-                    {settings.fx[fx.id as FxId].enabled && (
-                      <Slider
-                        label="Intensity"
-                        value={settings.fx[fx.id as FxId].intensity}
-                        min={0}
-                        max={100}
-                        onChange={(v) => patchFx(fx.id as FxId, { intensity: v })}
-                        format={(v) => `${v}%`}
-                      />
-                    )}
+                <div className="fx-combos-grid" role="group" aria-label="One-click shader stack combos">
+                  {SHADER_COMBOS.map((combo) => (
+                    <button
+                      key={combo.id}
+                      type="button"
+                      className="btn small fx-combo-btn"
+                      onClick={() => applyShaderCombo(combo)}
+                    >
+                      {combo.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="fx-filter-bar">
+                  <input
+                    type="search"
+                    className="text-input fx-search-input"
+                    value={fxQuery}
+                    onChange={(e) => setFxQuery(e.target.value)}
+                    placeholder={`Search ${FX_DEFS.length} effects (CRT, bloom, VHS)…`}
+                    aria-label="Search post effects"
+                  />
+                  <div className="fx-filter-pills" role="group" aria-label="Filter effects">
+                    <button
+                      type="button"
+                      className={`cat-pill ${fxFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => setFxFilter('all')}
+                    >
+                      All ({FX_DEFS.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`cat-pill ${fxFilter === 'active' ? 'active' : ''}`}
+                      onClick={() => setFxFilter('active')}
+                    >
+                      Active ({activeFxCount})
+                    </button>
                   </div>
-                ))}
+                </div>
+                {(() => {
+                  const qFx = fxQuery.trim().toLowerCase()
+                  const list = FX_DEFS.filter((fx) => {
+                    const isOn = settings.fx[fx.id as FxId].enabled
+                    if (fxFilter === 'active' && !isOn) return false
+                    if (qFx && !`${fx.label} ${fx.blurb} ${fx.id}`.toLowerCase().includes(qFx)) return false
+                    return true
+                  })
+                  if (list.length === 0) {
+                    return (
+                      <p className="muted" style={{ padding: '12px 0' }}>
+                        {fxFilter === 'active' && activeFxCount === 0
+                          ? 'No effects enabled yet — try a one-click Shader Stack above or switch to All.'
+                          : `No effects match "${fxQuery}".`}
+                      </p>
+                    )
+                  }
+                  return list.map((fx) => {
+                    const fxId = fx.id as FxId
+                    const isOn = settings.fx[fxId].enabled
+                    return (
+                      <div key={fx.id} className={`fx-row ${isOn ? 'active' : ''}`}>
+                        <Toggle
+                          label={fx.label}
+                          hint={fx.blurb}
+                          checked={isOn}
+                          onChange={(v) => patchFx(fxId, { enabled: v })}
+                        />
+                        {isOn && (
+                          <Slider
+                            label="Intensity"
+                            value={settings.fx[fxId].intensity}
+                            defaultValue={DEFAULT_FX[fxId].intensity}
+                            min={0}
+                            max={100}
+                            onChange={(v) => patchFx(fxId, { intensity: v })}
+                            format={(v) => `${v}%`}
+                          />
+                        )}
+                      </div>
+                    )
+                  })
+                })()}
               </Section>
             </div>
           )}
@@ -4121,111 +4432,60 @@ export default function App() {
           )}
 
           {tab === 'export' && (
-            <div className="tab-body">
-              <Section title="Export — everything free, up to 4K">
-                <div className="export-grid">
-                  <button className="btn primary" disabled={exporting} onClick={() => void doExportPNG(1)}>PNG · 1x</button>
-                  <button className="btn primary" disabled={exporting} onClick={() => void doExportPNG(2)}>PNG · 2x</button>
-                  <button className="btn primary" disabled={exporting} onClick={() => void doExportPNG(3)}>PNG · 3x</button>
-                  <button className="btn primary" disabled={exporting} onClick={() => void doExportPNG(4)}>PNG · 4x (4K)</button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportJPG()}>JPG</button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportWebP()}>WebP</button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportSized(1920, 1080, 'wallpaper')}>Wallpaper 1920×1080</button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportSized(1080, 1920, 'phone')}>Phone 1080×1920</button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportGIF()}>Animated GIF</button>
-                  <button className="btn" disabled={recording} onClick={() => void doRecordVideo()}>
-                    {recording ? 'Recording…' : `Record video (${recordDuration}s)`}
-                  </button>
-                  <button className="btn" disabled={exporting} onClick={() => void doExportHTML()}>Colour HTML</button>
-                  <button className="btn" onClick={doExportTXT}>Plain text (.txt)</button>
-                  <button className="btn primary" onClick={doExportSVG}>Vector SVG (.svg)</button>
-                  <button className="btn" onClick={doExportANSI}>ANSI Terminal (.ans)</button>
-                  <button className="btn" onClick={() => void copyAnsiCommand()}>Copy Shell cat cmd</button>
-                  <button className="btn" onClick={() => void copyMarkdown()}>Copy Markdown (README)</button>
-                  <button className="btn" onClick={doExportJSON}>JSON Grid (.json)</button>
-                  <button className="btn" onClick={() => void copyImage()}>Copy image</button>
-                  <button className="btn" onClick={() => void copyText()}>Copy text art (C)</button>
-                  <button className="btn" onClick={() => void copyShareLink()}>Copy share link</button>
-                </div>
-                <div className="row-2" style={{ marginTop: 12 }}>
-                  <label className="ctl">
-                    <span className="ctl-label">Video recording length</span>
-                    <select value={recordDuration} onChange={(e) => setRecordDuration(Number(e.target.value))}>
-                      <option value={3}>3 seconds</option>
-                      <option value={5}>5 seconds</option>
-                      <option value={10}>10 seconds</option>
-                    </select>
-                  </label>
-                </div>
-                <p className="muted">
-                  PNG at 4x is full 4K when your source is large enough. Vector SVG produces infinite-resolution scalable vector artwork.
-                  ANSI terminal files print full TrueColor text in macOS Terminal, iTerm2, and Linux shells.
-                </p>
-              </Section>
-
-              <Section title="Developer & Embed Code">
-                <div className="export-grid">
-                  <button className="btn" onClick={() => void copyReactComponent()}>Copy React Component</button>
-                  <button className="btn" onClick={() => void copyWebComponent()}>Copy Web Component / Embed</button>
-                  <button className="btn" onClick={() => void copyPythonScript()}>Copy Python CLI Script</button>
-                  <button className="btn" onClick={() => void copyCHeader()}>Copy C/C++ Header Literal</button>
-                </div>
-                <p className="muted" style={{ marginTop: 8 }}>
-                  Drop ASCII art directly into React apps, websites, Python CLI tools, or C/C++ terminal games without external assets.
-                </p>
-              </Section>
-
-              <Section title="Batch Image Processing & ZIP Export">
-                <p className="muted" style={{ marginBottom: 10 }}>
-                  Convert multiple images into ASCII art in one go and download as an uncompressed ZIP archive.
-                </p>
-                <div className="batch-format-row">
-                  {(['png', 'txt', 'svg', 'html'] as BatchFormat[]).map((fmt) => (
-                    <label key={fmt} className="batch-format-item">
-                      <input
-                        type="checkbox"
-                        checked={batchFormats.includes(fmt)}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setBatchFormats([...batchFormats, fmt])
-                          } else {
-                            if (batchFormats.length > 1) {
-                              setBatchFormats(batchFormats.filter((f) => f !== fmt))
-                            } else {
-                              showToast('Keep at least one export format selected')
-                            }
-                          }
-                        }}
-                      />
-                      <span>.{fmt.toUpperCase()}</span>
-                    </label>
-                  ))}
-                </div>
-                <button
-                  className="btn primary"
-                  disabled={batchProcessing}
-                  onClick={() => batchInputRef.current?.click()}
-                  title="Select multiple images to batch process into ASCII ZIP"
-                >
-                  {batchProcessing ? 'Processing batch…' : '📦 Batch Export Images to ZIP'}
-                </button>
-                {batchProcessing && (
-                  <div style={{ marginTop: 10 }}>
-                    <div className="batch-progress-bar">
-                      <div
-                        className="batch-progress-fill"
-                        style={{
-                          width: `${batchProgress.total > 0 ? (batchProgress.current / batchProgress.total) * 100 : 0}%`,
-                        }}
-                      />
-                    </div>
-                    <small className="muted" style={{ display: 'block', marginTop: 4, fontFamily: 'monospace', fontSize: 11 }}>
-                      Packaging [{batchProgress.current}/{batchProgress.total}]: {batchProgress.name}
-                    </small>
-                  </div>
-                )}
-              </Section>
-            </div>
+            <ExportPanel
+              modeLabel={MODES.find((m) => m.id === settings.mode)?.label ?? settings.mode}
+              gridCols={stats.cols}
+              gridRows={stats.rows}
+              baseWidth={stats.w}
+              baseHeight={stats.h}
+              textCharCount={(() => {
+                if (stats.cols <= 0 || stats.rows <= 0) return 0
+                const isBraille = settings.mode === 'braille' || settings.mode === 'braille-dense'
+                const chCols = isBraille ? Math.floor(stats.cols / 2) : stats.cols
+                const chRows = isBraille ? Math.floor(stats.rows / 4) : stats.rows
+                return chCols * chRows + chRows
+              })()}
+              exporting={exporting}
+              recording={recording}
+              gifProgress={gifProgress}
+              recordDuration={recordDuration}
+              onRecordDurationChange={setRecordDuration}
+              onFitDiscord={fitDiscordCols}
+              onExportPNG={(scale) => void doExportPNG(scale)}
+              onExportJPG={() => void doExportJPG()}
+              onExportWebP={() => void doExportWebP()}
+              onExportSVG={doExportSVG}
+              onExportSized={(w, h, label) => void doExportSized(w, h, label)}
+              onExportTerminalCard={(aspect, wm) => void doExportTerminalCard(aspect, wm)}
+              onExportGIF={() => void doExportGIF()}
+              onRecordVideo={() => void doRecordVideo()}
+              onExportHTML={() => void doExportHTML()}
+              onExportTXT={doExportTXT}
+              onExportANSI={doExportANSI}
+              onExportJSON={doExportJSON}
+              onCopyAnsiCommand={() => void copyAnsiCommand()}
+              onCopyMarkdown={() => void copyMarkdown()}
+              onCopyImage={() => void copyImage()}
+              onCopyText={() => void copyText()}
+              onCopyShareLink={() => void copyShareLink()}
+              onCopyReactComponent={() => void copyReactComponent()}
+              onCopyWebComponent={() => void copyWebComponent()}
+              onCopyPythonScript={() => void copyPythonScript()}
+              onCopyCHeader={() => void copyCHeader()}
+              batchFormats={batchFormats}
+              onToggleBatchFormat={(fmt, checked) => {
+                if (checked) {
+                  setBatchFormats([...batchFormats, fmt])
+                } else if (batchFormats.length > 1) {
+                  setBatchFormats(batchFormats.filter((f) => f !== fmt))
+                } else {
+                  showToast('Keep at least one export format selected')
+                }
+              }}
+              batchProcessing={batchProcessing}
+              batchProgress={batchProgress}
+              onTriggerBatchUpload={() => batchInputRef.current?.click()}
+            />
           )}
 
           {tab === 'banner' && (

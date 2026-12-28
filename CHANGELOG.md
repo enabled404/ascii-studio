@@ -2,6 +2,21 @@
 
 All notable changes to **ASCII Studio** are documented in this file.
 
+## [3.4.0] - 2026-12-29
+
+### Added
+- **Terminal Showcase Share Cards (16:9 & 1:1 PNG)**: Export framed macOS/retro terminal poster cards with soft ambient lighting, window chrome, style metadata, and an optional site badge toggle—ready for X/Twitter, Reddit, Discord, and Instagram.
+- **Categorized Studio Export Hub**: Replaced the flat export grid with a live output specs card (real pixel dimensions at 1×–4K), a live Discord 2,000-character fit detector with a 1-click **Fit Discord** column adjuster, segmented `1× / 2× / 3× / 4K` PNG scale picker, live GIF frame progress bar, and grouped raster/motion/developer code sections.
+- **Effects Studio Search & One-Click Shader Combos**: Added instant search across all 28 shaders, `All` / `Active` filter pills, highlighted active shader cards, and 4 one-click shader stacks (`CRT Retro`, `Cyber Glow`, `35mm Film`, `VHS Glitch`).
+- **Quick Terminal Color Palettes & Curated Recipe Search**: Added 8 iconic one-click color palettes (`Matrix`, `Amber P39`, `Cyber Cyan`, `Synth Pink`, `Game Boy`, `Paper Ink`, `Phosphor Ice`, `Crimson HUD`) in Tune, plus instant search across all 52 curated recipes in Presets.
+- **Pro Canvas Ergonomics**: Added **Hold-to-Peek Original** (`Space` hold or `👁 Peek` button), `Ctrl`/`⌘` + mouse wheel zoom (`50%–250%`), clickable `100%` zoom reset pill, and keyboard-accessible compare slider (`ArrowLeft`/`ArrowRight`).
+- **Interactive Hero Sample Switcher**: Homepage visitors can now switch both the live sample scene and ASCII render style right on the hero Before/After slider, or pick/drop photos and videos straight into Studio.
+
+### Fixed
+- **Landing Video Drop & Clipboard Paste**: Fixed dropping videos onto the landing page (now routes properly to `loadVideoFile` instead of `loadImageFile`) and enabled pasting images/videos from clipboard directly from the landing page.
+- **Audio-Synced Video Recording**: Fixed a stale closure in `doRecordVideo` so live Web Audio streams capture reliably in exported video clips.
+- **Modal & Toast Hygiene**: Added `Escape` close support for the Animated Library modal, cleared timeout races on Landing toasts, and added cross-browser slider `aria-valuetext`, `color-scheme: dark`, and brand `::selection` styling.
+
 ## [3.3.0] - 2026-12-12
 
 ### Added

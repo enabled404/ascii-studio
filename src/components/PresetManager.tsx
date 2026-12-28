@@ -107,6 +107,7 @@ export default function PresetManager({
   onShowToast,
 }: PresetManagerProps) {
   const [presetFilter, setPresetFilter] = useState('')
+  const [recipeFilter, setRecipeFilter] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -139,6 +140,12 @@ export default function PresetManager({
       return p.name.toLowerCase().includes(q) || modeLabel.includes(q) || p.settings.lut.toLowerCase().includes(q)
     })
   }, [userPresets, presetFilter])
+
+  const filteredRecipes = useMemo(() => {
+    const q = recipeFilter.trim().toLowerCase()
+    if (!q) return RECIPES
+    return RECIPES.filter((r) => `${r.name} ${r.desc} ${r.id}`.toLowerCase().includes(q))
+  }, [recipeFilter])
 
   const statusMeta = storageStatusMeta(storageBackend, storageError)
 
@@ -437,14 +444,28 @@ export default function PresetManager({
       </Section>
 
       <Section title={`One-click recipes — ${RECIPES.length} looks, all free`}>
-        <div className="recipe-grid">
-          {RECIPES.map((r: Recipe) => (
-            <button key={r.id} type="button" className="recipe-card" onClick={() => onApplyRecipe(r.id)}>
-              <b>{r.name}</b>
-              <small>{r.desc}</small>
-            </button>
-          ))}
-        </div>
+        <input
+          type="search"
+          className="text-input preset-filter-input"
+          value={recipeFilter}
+          onChange={(e) => setRecipeFilter(e.target.value)}
+          placeholder={`Search ${RECIPES.length} curated recipes (e.g. Matrix, Game Boy, CRT)…`}
+          aria-label="Filter curated recipes"
+        />
+        {filteredRecipes.length === 0 ? (
+          <p className="muted" style={{ margin: '6px 0 8px' }}>
+            No recipes match &ldquo;{recipeFilter}&rdquo;.
+          </p>
+        ) : (
+          <div className="recipe-grid">
+            {filteredRecipes.map((r: Recipe) => (
+              <button key={r.id} type="button" className="recipe-card" onClick={() => onApplyRecipe(r.id)}>
+                <b>{r.name}</b>
+                <small>{r.desc}</small>
+              </button>
+            ))}
+          </div>
+        )}
       </Section>
 
       <Section title="Share &amp; load look">

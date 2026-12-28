@@ -215,6 +215,7 @@ export default function Landing({
   onOpenMcp,
 }: LandingProps) {
   const [mode, setMode] = useState<ModeId>('characters')
+  const [heroSampleId, setHeroSampleId] = useState<string>('tropical')
   const [pos, setPos] = useState(50)
   const [dragging, setDragging] = useState(false)
   const [fileDragOver, setFileDragOver] = useState(false)
@@ -222,10 +223,24 @@ export default function Landing({
   const [disclaimersTarget, setDisclaimersTarget] = useState<string | null>(null)
   const [landingModalPiece, setLandingModalPiece] = useState<AnimatedPieceMeta | null>(null)
   const [landingToast, setLandingToast] = useState('')
+  const landingToastTimerRef = useRef<number | null>(null)
   const beforeRef = useRef<HTMLCanvasElement>(null)
   const afterRef = useRef<HTMLCanvasElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
-  const srcRef = useRef<HTMLCanvasElement | null>(null)
+  const srcCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map())
+
+  const showLandingToast = useCallback((msg: string) => {
+    setLandingToast(msg)
+    if (landingToastTimerRef.current !== null) window.clearTimeout(landingToastTimerRef.current)
+    landingToastTimerRef.current = window.setTimeout(() => {
+      landingToastTimerRef.current = null
+      setLandingToast('')
+    }, 3000)
+  }, [])
+
+  useEffect(() => () => {
+    if (landingToastTimerRef.current !== null) window.clearTimeout(landingToastTimerRef.current)
+  }, [])
 
   const openDisclaimers = (sectionId: string | null = null) => {
     setDisclaimersTarget(sectionId)
@@ -250,17 +265,18 @@ export default function Landing({
     return () => window.removeEventListener('hashchange', handleHash)
   }, [])
 
-  const renderHero = useCallback((m: ModeId) => {
-    if (!srcRef.current) {
-      const s = SAMPLES.find((x) => x.id === 'tropical') ?? SAMPLES[0]
+  const renderHero = useCallback((m: ModeId, sampleId: string) => {
+    let src = srcCacheRef.current.get(sampleId)
+    if (!src) {
+      const s = SAMPLES.find((x) => x.id === sampleId) ?? SAMPLES[0]
       const c = s.make()
       const off = document.createElement('canvas')
       off.width = c.width
       off.height = c.height
       off.getContext('2d')!.drawImage(c, 0, 0)
-      srcRef.current = off
+      srcCacheRef.current.set(sampleId, off)
+      src = off
     }
-    const src = srcRef.current
     const before = beforeRef.current
     if (before) {
       before.width = src.width
@@ -287,8 +303,8 @@ export default function Landing({
   }, [])
 
   useEffect(() => {
-    renderHero(mode)
-  }, [mode, renderHero])
+    renderHero(mode, heroSampleId)
+  }, [mode, heroSampleId, renderHero])
 
   const updatePos = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
@@ -442,6 +458,7 @@ export default function Landing({
           {HERO_MODES.map((m) => (
             <button
               key={m.id}
+              type="button"
               role="tab"
               aria-selected={mode === m.id}
               aria-label={`Preview style: ${m.label}`}
@@ -453,12 +470,32 @@ export default function Landing({
           ))}
         </div>
 
+        <div className="hero-sample-bar" role="group" aria-label="Switch hero sample scene">
+          <span className="hero-sample-label">Scene:</span>
+          {SAMPLES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`hero-sample-pill ${heroSampleId === s.id ? 'active' : ''}`}
+              aria-pressed={heroSampleId === s.id}
+              onClick={() => setHeroSampleId(s.id)}
+            >
+              {s.name}
+            </button>
+          ))}
+        </div>
+
         <div className="hero-cta">
-          <button className="btn primary big" onClick={onOpenStudio} aria-label="Open Studio workspace">
+          <button
+            type="button"
+            className="btn primary big"
+            onClick={() => (heroSampleId === 'tropical' && mode === 'characters' ? onOpenStudio() : onOpenWithSample(heroSampleId, mode))}
+            aria-label="Open Studio workspace"
+          >
             Open Studio — it&rsquo;s free
           </button>
-          <button className="btn big" onClick={() => fileRef.current?.click()} aria-label="Upload photo to ASCII">
-            Try your own photo
+          <button type="button" className="btn big" onClick={() => fileRef.current?.click()} aria-label="Upload photo or video to ASCII">
+            Try photo or video
           </button>
           <a
             href="https://github.com/enabled404/ascii-studio"
@@ -475,10 +512,10 @@ export default function Landing({
           </a>
           <input
             type="file"
-            accept="image/*"
+            accept="image/*,video/*"
             ref={fileRef}
             hidden
-            aria-label="Select photo from device"
+            aria-label="Select photo or video from device"
             onChange={(e) => {
               const f = e.target.files?.[0]
               if (f) onOpenWithFile(f)
@@ -535,10 +572,7 @@ export default function Landing({
                 if (onOpenWithPiece) onOpenWithPiece(m)
                 else onOpenStudio()
               }}
-              onToast={(msg) => {
-                setLandingToast(msg)
-                setTimeout(() => setLandingToast(''), 3000)
-              }}
+              onToast={showLandingToast}
             />
           ))}
         </div>
