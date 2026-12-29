@@ -421,11 +421,490 @@ function cached(id: string, fn: () => HTMLCanvasElement): () => HTMLCanvasElemen
   }
 }
 
+/**
+ * Raymarched / volumetric Black Hole Accretion Disk ("Event Horizon 3D"):
+ * Relativistic Doppler-shifted fiery plasma, gravitational lensing Einstein halo,
+ * polar plasma jets, and deep-space starfield — engineered for dramatic chiaroscuro
+ * in ASCII, Braille, Thermal, Matrix Rain, and CRT renderers.
+ */
+function singularity(): HTMLCanvasElement {
+  const W = 960
+  const H = 640
+  const [c, ctx] = makeCanvas(W, H)
+  const img = ctx.createImageData(W, H)
+  const data = img.data
+  const cx = W * 0.5
+  const cy = H * 0.5
+  const scale = H * 0.42
+
+  for (let py = 0; py < H; py++) {
+    const ny = (py - cy) / scale
+    for (let px = 0; px < W; px++) {
+      const nx = (px - cx) / scale
+      // Slight cinematic tilt (-14 deg)
+      const tx = nx * 0.97 + ny * 0.24
+      const ty = -nx * 0.24 + ny * 0.97
+      const r = Math.hypot(tx, ty)
+      const ang = Math.atan2(ty, tx)
+
+      // Event horizon shadow core
+      const horizonR = 0.42
+      let cr = 4
+      let cg = 5
+      let cb = 12
+
+      // Deep space nebula backdrop
+      const neb = Math.sin(tx * 2.1 + Math.cos(ty * 1.9)) * 0.5 + 0.5
+      cr += neb * 10
+      cg += neb * 14
+      cb += neb * 32
+
+      // Polar relativistic cyan energy jets
+      const jetSpread = Math.abs(tx) / (Math.abs(ty) * 0.28 + 0.08)
+      if (r > horizonR * 0.92 && Math.abs(ty) > 0.22) {
+        const jet = Math.exp(-jetSpread * jetSpread * 0.9) * Math.exp(-Math.abs(ty) * 0.65)
+        cr += jet * 42
+        cg += jet * 195
+        cb += jet * 255
+      }
+
+      // Gravitational lensing photon ring (bent upper & lower arches of back disk)
+      const ringDist = Math.abs(r - 0.53)
+      const photonRing = Math.exp(-ringDist * ringDist * 130)
+      const lensedHalo = Math.exp(-Math.pow(r - 0.62, 2) * 18) * (0.45 + 0.55 * Math.pow(Math.abs(Math.sin(ang)), 1.2))
+      const doppler = 0.65 + 0.55 * Math.cos(ang + 0.35) // relativistic beaming brighter on left
+
+      cr += (photonRing * 255 + lensedHalo * 235) * doppler
+      cg += (photonRing * 215 + lensedHalo * 125) * doppler
+      cb += (photonRing * 145 + lensedHalo * 52) * doppler
+
+      // Main tilted elliptical accretion disk (sweeps across front of black hole)
+      const diskY = ty * 3.55
+      const diskR = Math.hypot(tx, diskY)
+      if (diskR > 0.44 && diskR < 2.25) {
+        const spiral = Math.sin(diskR * 15 - ang * 3.0) * 0.5 + 0.5
+        const spiral2 = Math.sin(diskR * 27 + ang * 2.0) * 0.5 + 0.5
+        const radialEnv = Math.exp(-Math.pow((diskR - 0.85) / 0.62, 2))
+        const thickness = Math.exp(-Math.pow(ty * 4.2, 2))
+        const beam = 0.55 + 0.7 * (1 - (tx + 1.5) / 3.0)
+        const frontMask = 0.45 + 0.55 / (1 + Math.exp(-(ty + 0.1) * 14))
+        const energy = radialEnv * thickness * (0.55 + 0.32 * spiral + 0.18 * spiral2) * beam * frontMask
+
+        // Hot white-gold inner edge -> molten orange mid -> deep crimson/violet outer
+        const heat = Math.max(0, Math.min(1, 1.35 - (diskR - 0.45) * 0.75))
+        cr += energy * (255)
+        cg += energy * (65 + heat * 180)
+        cb += energy * (18 + heat * heat * 165)
+      }
+
+      // Crisp dark event horizon silhouette (front disk still passes across lower front!)
+      const frontDiskCut = ty > 0.02 && Math.abs(ty) < 0.24 ? Math.exp(-Math.pow((ty - 0.09) * 14, 2)) : 0
+      if (r < horizonR) {
+        const edgeFade = Math.max(0, (r - (horizonR - 0.04)) / 0.04)
+        const shadowMask = Math.min(1, edgeFade + frontDiskCut * 0.92)
+        cr *= shadowMask
+        cg *= shadowMask
+        cb *= shadowMask
+      }
+
+      // Filmic tone-curve highlight rolloff
+      const idx = (py * W + px) * 4
+      data[idx] = Math.min(255, Math.max(0, Math.round(255 * (1 - Math.exp(-cr / 180)))))
+      data[idx + 1] = Math.min(255, Math.max(0, Math.round(255 * (1 - Math.exp(-cg / 180)))))
+      data[idx + 2] = Math.min(255, Math.max(0, Math.round(255 * (1 - Math.exp(-cb / 180)))))
+      data[idx + 3] = 255
+    }
+  }
+  ctx.putImageData(img, 0, 0)
+
+  // Crisp pinpoint starfield & subtle lens flares
+  for (let i = 0; i < 120; i++) {
+    const sx = ((i * 397 + 71) % W)
+    const sy = ((i * 223 + 43) % H)
+    const dist = Math.hypot(sx - cx, sy - cy)
+    if (dist < scale * 0.56) continue
+    const size = i % 9 === 0 ? 2.2 : 1.2
+    ctx.fillStyle = i % 5 === 0 ? 'rgba(130, 235, 255, 0.9)' : i % 7 === 0 ? 'rgba(255, 210, 150, 0.9)' : 'rgba(255, 255, 255, 0.75)'
+    ctx.beginPath()
+    ctx.arc(sx, sy, size, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  return c
+}
+
+/**
+ * Sculpted 3D Cyberpunk Helmet & Holographic Visor ("Cyber Visor 3D"):
+ * Dual-key neon cyan & molten orange rim-lit 3D helmet silhouette with glowing
+ * visor scanline reflection, rain bokeh, and dramatic high-contrast studio shading.
+ */
+function cyberHelm(): HTMLCanvasElement {
+  const W = 960
+  const H = 640
+  const [c, ctx] = makeCanvas(W, H)
+
+  // Deep atmospheric neon studio backdrop
+  const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 40, W * 0.5, H * 0.5, W * 0.7)
+  bg.addColorStop(0, '#10142a')
+  bg.addColorStop(0.55, '#070814')
+  bg.addColorStop(1, '#020206')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, W, H)
+
+  // Cyan & magenta ambient studio light washes
+  const leftGlow = ctx.createRadialGradient(W * 0.22, H * 0.35, 10, W * 0.22, H * 0.35, 360)
+  leftGlow.addColorStop(0, 'rgba(5, 217, 232, 0.42)')
+  leftGlow.addColorStop(1, 'rgba(5, 217, 232, 0)')
+  ctx.fillStyle = leftGlow
+  ctx.fillRect(0, 0, W, H)
+
+  const rightGlow = ctx.createRadialGradient(W * 0.78, H * 0.38, 10, W * 0.78, H * 0.38, 360)
+  rightGlow.addColorStop(0, 'rgba(255, 42, 109, 0.38)')
+  rightGlow.addColorStop(1, 'rgba(255, 42, 109, 0)')
+  ctx.fillStyle = rightGlow
+  ctx.fillRect(0, 0, W, H)
+
+  // Subtle holographic HUD target rings behind helmet
+  ctx.save()
+  ctx.strokeStyle = 'rgba(5, 217, 232, 0.22)'
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.arc(W * 0.5, H * 0.47, 245, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.setLineDash([12, 10])
+  ctx.strokeStyle = 'rgba(242, 101, 34, 0.25)'
+  ctx.beginPath()
+  ctx.arc(W * 0.5, H * 0.47, 275, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.restore()
+
+  // Shoulders / armored collar
+  const shGrad = ctx.createLinearGradient(200, 440, 760, 640)
+  shGrad.addColorStop(0, '#072a3b')
+  shGrad.addColorStop(0.5, '#17192b')
+  shGrad.addColorStop(1, '#3b0d24')
+  ctx.fillStyle = shGrad
+  ctx.beginPath()
+  ctx.moveTo(150, 640)
+  ctx.quadraticCurveTo(250, 470, 480, 465)
+  ctx.quadraticCurveTo(710, 470, 810, 640)
+  ctx.closePath()
+  ctx.fill()
+
+  // Main helmet dome with realistic 3D metallic dual-rim shading
+  const domeX = W * 0.5
+  const domeY = H * 0.44
+  const domeGrad = ctx.createLinearGradient(domeX - 200, domeY - 180, domeX + 200, domeY + 200)
+  domeGrad.addColorStop(0, '#08d9e8')
+  domeGrad.addColorStop(0.2, '#1f2b48')
+  domeGrad.addColorStop(0.5, '#131626')
+  domeGrad.addColorStop(0.8, '#3b1530')
+  domeGrad.addColorStop(1, '#ff4d6d')
+  ctx.fillStyle = domeGrad
+  ctx.beginPath()
+  ctx.moveTo(domeX - 182, domeY + 35)
+  ctx.bezierCurveTo(domeX - 196, domeY - 165, domeX - 110, domeY - 228, domeX, domeY - 228)
+  ctx.bezierCurveTo(domeX + 110, domeY - 228, domeX + 196, domeY - 165, domeX + 182, domeY + 35)
+  ctx.bezierCurveTo(domeX + 168, domeY + 145, domeX + 108, domeY + 220, domeX, domeY + 232)
+  ctx.bezierCurveTo(domeX - 108, domeY + 220, domeX - 168, domeY + 145, domeX - 182, domeY + 35)
+  ctx.closePath()
+  ctx.fill()
+
+  // Crown specular ridge highlight
+  const crown = ctx.createRadialGradient(domeX - 38, domeY - 148, 8, domeX - 20, domeY - 120, 145)
+  crown.addColorStop(0, 'rgba(230, 250, 255, 0.92)')
+  crown.addColorStop(0.45, 'rgba(80, 220, 255, 0.35)')
+  crown.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.fillStyle = crown
+  ctx.beginPath()
+  ctx.ellipse(domeX - 18, domeY - 135, 130, 62, -0.15, 0, Math.PI * 2)
+  ctx.fill()
+
+  // Glowing holographic wrap-around visor
+  ctx.save()
+  ctx.beginPath()
+  ctx.moveTo(domeX - 158, domeY - 28)
+  ctx.quadraticCurveTo(domeX, domeY - 92, domeX + 158, domeY - 28)
+  ctx.quadraticCurveTo(domeX + 150, domeY + 86, domeX, domeY + 102)
+  ctx.quadraticCurveTo(domeX - 150, domeY + 86, domeX - 158, domeY - 28)
+  ctx.closePath()
+  const visGrad = ctx.createLinearGradient(domeX - 160, domeY - 50, domeX + 160, domeY + 80)
+  visGrad.addColorStop(0, '#00f5ff')
+  visGrad.addColorStop(0.32, '#4361ee')
+  visGrad.addColorStop(0.66, '#f72585')
+  visGrad.addColorStop(1, '#ff9e00')
+  ctx.fillStyle = visGrad
+  ctx.fill()
+  ctx.clip()
+
+  // Visor reflection city horizon & specular sweep
+  const horizon = ctx.createLinearGradient(0, domeY - 40, 0, domeY + 100)
+  horizon.addColorStop(0, 'rgba(255, 255, 255, 0.72)')
+  horizon.addColorStop(0.28, 'rgba(255, 255, 255, 0.08)')
+  horizon.addColorStop(0.55, 'rgba(5, 8, 22, 0.75)')
+  horizon.addColorStop(1, 'rgba(255, 165, 60, 0.65)')
+  ctx.fillStyle = horizon
+  ctx.fillRect(domeX - 170, domeY - 95, 340, 210)
+
+  // Glowing neon cyber eyes / telemetry bar inside visor
+  ctx.shadowColor = '#00f5ff'
+  ctx.shadowBlur = 24
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(domeX - 96, domeY + 2, 68, 12)
+  ctx.fillRect(domeX + 28, domeY + 2, 68, 12)
+  ctx.shadowBlur = 0
+
+  // Specular streak across glass visor
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)'
+  ctx.beginPath()
+  ctx.moveTo(domeX - 120, domeY - 75)
+  ctx.lineTo(domeX - 45, domeY - 75)
+  ctx.lineTo(domeX - 105, domeY + 95)
+  ctx.lineTo(domeX - 155, domeY + 95)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+
+  // Visor bezel rim highlight
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)'
+  ctx.lineWidth = 3
+  ctx.beginPath()
+  ctx.moveTo(domeX - 158, domeY - 28)
+  ctx.quadraticCurveTo(domeX, domeY - 92, domeX + 158, domeY - 28)
+  ctx.stroke()
+
+  // Jaw respirator vents & neon accent bars
+  ctx.fillStyle = '#0a0c16'
+  ctx.beginPath()
+  ctx.moveTo(domeX - 75, domeY + 132)
+  ctx.lineTo(domeX + 75, domeY + 132)
+  ctx.lineTo(domeX + 52, domeY + 206)
+  ctx.lineTo(domeX - 52, domeY + 206)
+  ctx.closePath()
+  ctx.fill()
+  ctx.fillStyle = '#00f5ff'
+  for (let i = 0; i < 4; i++) {
+    ctx.fillRect(domeX - 46 + i * 26, domeY + 150, 14, 38)
+  }
+
+  // Atmospheric cyber rain streaks & neon bokeh
+  for (let i = 0; i < 55; i++) {
+    const rx = (i * 197 + 31) % W
+    const ry = (i * 131 + 19) % H
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(5, 217, 232, 0.35)' : 'rgba(255, 90, 140, 0.32)'
+    ctx.lineWidth = 1.6
+    ctx.beginPath()
+    ctx.moveTo(rx, ry)
+    ctx.lineTo(rx - 6, ry + 34)
+    ctx.stroke()
+  }
+  return c
+}
+
+/**
+ * Ray-Shaded 3D Iridescent Twisted Torus ("Liquid Chrome 3D"):
+ * Analytic 3D parametric surface with Blinn-Phong specular highlights, chromatic
+ * Fresnel edge reflection, and dark studio mirror floor.
+ */
+function chromeTorus(): HTMLCanvasElement {
+  const W = 960
+  const H = 640
+  const [c, ctx] = makeCanvas(W, H)
+
+  // Deep obsidian studio backdrop with subtle warm/cool spotlight
+  const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 30, W * 0.5, H * 0.5, W * 0.65)
+  bg.addColorStop(0, '#181326')
+  bg.addColorStop(0.55, '#090912')
+  bg.addColorStop(1, '#020205')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, W, H)
+
+  // Render dense Z-sorted 3D torus knot tube with Fresnel iridescence
+  const segments = 260
+  const slices = 18
+  interface Quad { z: number; x: number; y: number; r: number; col: string }
+  const dots: Quad[] = []
+  const cx = W * 0.5
+  const cy = H * 0.47
+  const scale = 128
+
+  for (let i = 0; i < segments; i++) {
+    const u = (i / segments) * Math.PI * 2
+    // (2, 3) trefoil torus knot centerline
+    const q = 3 * u
+    const p = 2 * u
+    const rc = Math.cos(q) + 2.15
+    const x0 = rc * Math.cos(p)
+    const y0 = rc * Math.sin(p)
+    const z0 = -Math.sin(q) * 1.15
+
+    // Approximate tangent for Frenet frame
+    const du = 0.01
+    const rc2 = Math.cos(3 * (u + du)) + 2.15
+    const tx = rc2 * Math.cos(2 * (u + du)) - x0
+    const ty = rc2 * Math.sin(2 * (u + du)) - y0
+    const tz = -Math.sin(3 * (u + du)) * 1.15 - z0
+    const tl = Math.hypot(tx, ty, tz) || 1
+    const Tx = tx / tl, Ty = ty / tl, Tz = tz / tl
+    // Arbitrary binormal
+    let bx = -Ty, by = Tx, bz = 0
+    const bl = Math.hypot(bx, by, bz) || 1
+    bx /= bl; by /= bl
+    const nx = Ty * bz - Tz * by
+    const ny = Tz * bx - Tx * bz
+    const nz = Tx * by - Ty * bx
+
+    const tubeR = 0.48
+    for (let j = 0; j < slices; j++) {
+      const v = (j / slices) * Math.PI * 2
+      const cv = Math.cos(v), sv = Math.sin(v)
+      const sNx = nx * cv + bx * sv
+      const sNy = ny * cv + by * sv
+      const sNz = nz * cv + bz * sv
+
+      const wx = x0 + sNx * tubeR
+      const wy = y0 + sNy * tubeR
+      const wz = z0 + sNz * tubeR
+
+      // Tilt camera nicely
+      const rotY = 0.45
+      const rotX = 0.55
+      const x1 = wx * Math.cos(rotY) + wz * Math.sin(rotY)
+      const z1 = -wx * Math.sin(rotY) + wz * Math.cos(rotY)
+      const y2 = wy * Math.cos(rotX) - z1 * Math.sin(rotX)
+      const z2 = wy * Math.sin(rotX) + z1 * Math.cos(rotX)
+
+      const nX1 = sNx * Math.cos(rotY) + sNz * Math.sin(rotY)
+      const nZ1 = -sNx * Math.sin(rotY) + sNz * Math.cos(rotY)
+      const nY2 = sNy * Math.cos(rotX) - nZ1 * Math.sin(rotX)
+      const nZ2 = sNy * Math.sin(rotX) + nZ1 * Math.cos(rotX)
+      if (nZ2 < -0.15) continue
+
+      const persp = 5.6 / (5.6 - z2)
+      const sx = cx + x1 * scale * persp
+      const sy = cy + y2 * scale * persp
+
+      // Dual colored studio lights + strong Fresnel chrome rim
+      const l1 = Math.max(0, nX1 * -0.6 + nY2 * -0.55 + nZ2 * 0.58)
+      const l2 = Math.max(0, nX1 * 0.72 + nY2 * 0.3 + nZ2 * 0.62)
+      const spec = Math.pow(Math.max(0, nX1 * -0.35 + nY2 * -0.45 + nZ2 * 0.82), 14)
+      const fresnel = Math.pow(1 - Math.max(0, nZ2), 2.4)
+
+      const r = Math.min(255, Math.round(25 + l2 * 245 + fresnel * 190 + spec * 255))
+      const g = Math.min(255, Math.round(22 + l1 * 225 + l2 * 95 + fresnel * 120 + spec * 245))
+      const b = Math.min(255, Math.round(42 + l1 * 255 + fresnel * 245 + spec * 255))
+
+      dots.push({ z: z2, x: sx, y: sy, r: 10.5 * persp, col: `rgb(${r},${g},${b})` })
+    }
+  }
+  dots.sort((a, b) => a.z - b.z)
+  for (const d of dots) {
+    ctx.fillStyle = d.col
+    ctx.beginPath()
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  return c
+}
+
+/**
+ * Bioluminescent Deep-Sea Jellyfish ("Bioluminescent"):
+ * Luminous cyan-magenta translucent dome, glowing nerve filaments, flowing
+ * tentacles, and floating abyssal plankton — gorgeous high-contrast forms.
+ */
+function bioluminescent(): HTMLCanvasElement {
+  const W = 960
+  const H = 640
+  const [c, ctx] = makeCanvas(W, H)
+
+  const bg = ctx.createLinearGradient(0, 0, 0, H)
+  bg.addColorStop(0, '#020612')
+  bg.addColorStop(0.5, '#040c24')
+  bg.addColorStop(1, '#010308')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, W, H)
+
+  const cx = W * 0.5
+  const cy = H * 0.34
+
+  // Ambient bioluminescent aura
+  const aura = ctx.createRadialGradient(cx, cy, 20, cx, cy, 340)
+  aura.addColorStop(0, 'rgba(0, 245, 255, 0.38)')
+  aura.addColorStop(0.45, 'rgba(138, 43, 226, 0.22)')
+  aura.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.fillStyle = aura
+  ctx.fillRect(0, 0, W, H)
+
+  // Flowing glowing tentacles
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighter'
+  for (let i = 0; i < 16; i++) {
+    const spread = (i - 7.5) * 19
+    const startX = cx + spread
+    const startY = cy + 52 + Math.abs(spread) * 0.1
+    const grad = ctx.createLinearGradient(startX, startY, startX, H)
+    grad.addColorStop(0, i % 2 === 0 ? 'rgba(0, 245, 255, 0.92)' : 'rgba(255, 65, 165, 0.85)')
+    grad.addColorStop(0.55, i % 3 === 0 ? 'rgba(124, 92, 255, 0.65)' : 'rgba(0, 180, 255, 0.55)')
+    grad.addColorStop(1, 'rgba(10, 20, 60, 0)')
+    ctx.strokeStyle = grad
+    ctx.lineWidth = i % 3 === 0 ? 5.5 : 2.6
+    ctx.beginPath()
+    ctx.moveTo(startX, startY)
+    for (let y = startY; y < H - 15; y += 22) {
+      const t = (y - startY) / 140
+      const wx = startX + Math.sin(t * 2.4 + i * 0.9) * (24 + t * 14) + spread * 0.15 * t
+      ctx.lineTo(wx, y)
+    }
+    ctx.stroke()
+  }
+
+  // Translucent bell dome
+  const bell = ctx.createRadialGradient(cx, cy - 35, 16, cx, cy + 10, 210)
+  bell.addColorStop(0, 'rgba(240, 255, 255, 0.95)')
+  bell.addColorStop(0.32, 'rgba(0, 240, 255, 0.78)')
+  bell.addColorStop(0.7, 'rgba(155, 50, 255, 0.55)')
+  bell.addColorStop(1, 'rgba(255, 42, 130, 0.25)')
+  ctx.fillStyle = bell
+  ctx.beginPath()
+  ctx.moveTo(cx - 185, cy + 56)
+  ctx.bezierCurveTo(cx - 195, cy - 125, cx - 92, cy - 178, cx, cy - 178)
+  ctx.bezierCurveTo(cx + 92, cy - 178, cx + 195, cy - 125, cx + 185, cy + 56)
+  ctx.quadraticCurveTo(cx, cy + 18, cx - 185, cy + 56)
+  ctx.closePath()
+  ctx.fill()
+
+  // Glowing radial ribs inside the bell
+  for (let i = -5; i <= 5; i++) {
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.65)' : 'rgba(255, 110, 200, 0.6)'
+    ctx.lineWidth = 2.5
+    ctx.beginPath()
+    ctx.moveTo(cx, cy - 165)
+    ctx.quadraticCurveTo(cx + i * 28, cy - 45, cx + i * 34, cy + 44)
+    ctx.stroke()
+  }
+
+  // Floating abyssal bioluminescent particles
+  for (let i = 0; i < 65; i++) {
+    const px = (i * 283 + 53) % W
+    const py = (i * 179 + 37) % H
+    const r = (i % 4) + 1.5
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(0, 245, 255, 0.8)' : 'rgba(255, 120, 210, 0.75)'
+    ctx.beginPath()
+    ctx.arc(px, py, r, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+  return c
+}
+
 export const SAMPLES: Sample[] = [
+  { id: 'singularity', name: 'Event Horizon 3D', make: cached('singularity', singularity) },
+  { id: 'cyberhelm', name: 'Cyber Visor 3D', make: cached('cyberhelm', cyberHelm) },
+  { id: 'chrometorus', name: 'Liquid Chrome 3D', make: cached('chrometorus', chromeTorus) },
+  { id: 'bioluminescent', name: 'Bioluminescent', make: cached('bioluminescent', bioluminescent) },
   { id: 'tropical', name: 'Tropical Bloom', make: cached('tropical', tropical) },
-  { id: 'sunset', name: 'Sunset Peaks', make: cached('sunset', sunset) },
-  { id: 'bloom', name: 'Night Bloom', make: cached('bloom', bloom) },
   { id: 'city', name: 'City Lights', make: cached('city', city) },
   { id: 'aurora', name: 'Aurora Peaks', make: cached('aurora', auroraPeaks) },
   { id: 'neongrid', name: 'Neon Grid', make: cached('neongrid', neonGrid) },
+  { id: 'sunset', name: 'Sunset Peaks', make: cached('sunset', sunset) },
+  { id: 'bloom', name: 'Night Bloom', make: cached('bloom', bloom) },
 ]

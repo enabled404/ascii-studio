@@ -24,7 +24,9 @@ export interface ExportPanelProps {
   onExportWebP: () => void
   onExportSVG: () => void
   onExportSized: (w: number, h: number, label: string) => void
+  onOpenShareCardStudio: () => void
   onExportTerminalCard: (aspect: '16:9' | '1:1', showWatermark: boolean) => void
+  onExportContactSheet: (showWatermark: boolean) => void
   onExportGIF: () => void
   onRecordVideo: () => void
   onExportHTML: () => void
@@ -67,7 +69,9 @@ export default function ExportPanel({
   onExportWebP,
   onExportSVG,
   onExportSized,
+  onOpenShareCardStudio,
   onExportTerminalCard,
+  onExportContactSheet,
   onExportGIF,
   onRecordVideo,
   onExportHTML,
@@ -129,9 +133,18 @@ export default function ExportPanel({
         </div>
       </div>
 
-      <Section title="Quick Copy &amp; Social Showcase Cards">
+      <Section title="Quick Copy &amp; Viral Showcase Cards">
+        <button
+          type="button"
+          className="btn primary export-main-cta"
+          style={{ marginBottom: 8 }}
+          onClick={onOpenShareCardStudio}
+          title="Open visual Share Card Studio with 5 gallery themes, 4 aspect ratios & live preview"
+        >
+          ✨ Open Share Card Studio (5 Themes)
+        </button>
         <div className="export-grid">
-          <button type="button" className="btn primary" onClick={onCopyText} title="Copy plain ASCII/Braille text (C)">
+          <button type="button" className="btn" onClick={onCopyText} title="Copy plain ASCII/Braille text (C)">
             📋 Copy Text Art (C)
           </button>
           <button type="button" className="btn" onClick={onCopyImage} title="Copy rendered artwork image to clipboard">
@@ -141,19 +154,19 @@ export default function ExportPanel({
             type="button"
             className="btn highlight-btn"
             disabled={exporting}
-            onClick={() => onExportTerminalCard('16:9', cardWatermark)}
-            title="Download a framed 1600×900 dark terminal showcase card ready for X/Twitter, Reddit & LinkedIn"
+            onClick={() => onExportContactSheet(cardWatermark)}
+            title="Export a viral 2×2 gallery grid comparing 4 iconic styles of your image in one PNG"
           >
-            ✨ Share Card (16:9)
+            🎨 4-Style Grid PNG
           </button>
           <button
             type="button"
             className="btn highlight-btn"
             disabled={exporting}
-            onClick={() => onExportTerminalCard('1:1', cardWatermark)}
-            title="Download a framed 1200×1200 square terminal card ready for Instagram & Discord"
+            onClick={() => onExportTerminalCard('16:9', cardWatermark)}
+            title="Quick-download a 1600×900 dark terminal showcase card ready for X/Twitter & Reddit"
           >
-            ✨ Share Card (1:1)
+            ✨ Share Card (16:9)
           </button>
         </div>
         <div className="export-card-opts">

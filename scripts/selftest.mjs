@@ -373,7 +373,7 @@ try {
   console.log('CLI VISUAL CHECK OK:', cliVisual.length > 50)
   const cliMockup = execSync('node bin/asciipro.js mockup phone-wallpaper', { encoding: 'utf8' })
   console.log('CLI MOCKUP CHECK OK:', cliMockup.includes('MOCKUP SCENE: PHONE-WALLPAPER'))
-  if (!cliVer.includes('3.4.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
+  if (!cliVer.includes('4.0.0') || !cliBanner.includes('█') || !cliMockup.includes('MOCKUP SCENE')) results.ok = false
 
   // MCP security regression assertions (LFI, SSRF, Path Traversal, Decompression Bomb, Injection)
   const mcpMod = await import('../packages/mcp-server/index.js')
@@ -461,19 +461,53 @@ try {
   }
   await page.screenshot({ path: 'scripts/shot-effects.png' })
 
-  // test Export Hub: live specs, Terminal Share Card buttons, Fit Discord, and Developer Code
+  // test Living Motion Engine & Interactive Share Card Studio Modal
+  await page.click('.motion-pill-btn >> text=Matrix')
+  await page.waitForTimeout(350)
+  await page.click('.motion-pill-btn >> text=Off')
+  await page.waitForTimeout(200)
+
+  // Switch to Event Horizon 3D for Share Card visual preview screenshot
+  await page.click('.samples-row button:has-text("Event Horizon 3D")')
+  await page.waitForTimeout(450)
   await page.click('.tab[data-tab="export"]')
-  await page.waitForTimeout(400)
+  await page.waitForTimeout(350)
   const exportSpecsVisible = await page.locator('.export-specs-card').isVisible()
+  const shareCardStudioBtn = page.locator('button:has-text("Open Share Card Studio")')
   const shareCardWideVisible = await page.locator('button:has-text("Share Card (16:9)")').isVisible()
+  const contactSheetBtnVisible = await page.locator('button:has-text("4-Style Grid PNG")').isVisible()
   const reactExportBtn = page.locator('button:has-text("Copy React Component")')
   const reactBtnVisible = await reactExportBtn.isVisible()
-  console.log('EXPORT HUB SPECS:', exportSpecsVisible, 'SHARE CARD 16:9:', shareCardWideVisible, 'CARD BYTES:', results.terminalCardBytes, 'REACT BTN:', reactBtnVisible)
-  if (!exportSpecsVisible || !shareCardWideVisible || !reactBtnVisible || !results.terminalCardBytes || results.terminalCardBytes < 10000) {
+  console.log('EXPORT HUB SPECS:', exportSpecsVisible, 'SHARE CARD 16:9:', shareCardWideVisible, '4-UP BTN:', contactSheetBtnVisible, 'CARD BYTES:', results.terminalCardBytes, 'SHEET BYTES:', results.contactSheetBytes, 'REACT BTN:', reactBtnVisible)
+  if (!exportSpecsVisible || !shareCardWideVisible || !contactSheetBtnVisible || !reactBtnVisible || !results.terminalCardBytes || results.terminalCardBytes < 10000 || !results.contactSheetBytes || results.contactSheetBytes < 20000) {
     results.ok = false
-    errors.push(`Export hub check failed: specs=${exportSpecsVisible}, card=${shareCardWideVisible}, bytes=${results.terminalCardBytes}`)
+    errors.push(`Export hub check failed: specs=${exportSpecsVisible}, card=${shareCardWideVisible}, bytes=${results.terminalCardBytes}, sheet=${results.contactSheetBytes}`)
   }
   await page.screenshot({ path: 'scripts/shot-export.png' })
+
+  // Open visual Share Card Studio Modal, test theme switch, screenshot, close
+  await shareCardStudioBtn.click()
+  await page.waitForTimeout(400)
+  const shareStudioOpen = await page.evaluate(() => {
+    const d = document.querySelector('dialog.share-card-dialog')
+    const c = document.querySelector('canvas.share-card-preview-canvas')
+    return Boolean(d && d.open && c && c.width >= 1000)
+  })
+  console.log('SHARE CARD STUDIO MODAL OPEN:', shareStudioOpen)
+  if (!shareStudioOpen) {
+    results.ok = false
+    errors.push('Share Card Studio modal did not render live preview canvas')
+  } else {
+    await page.click('.share-theme-btn >> text=Cyberpunk HUD')
+    await page.waitForTimeout(250)
+    await page.screenshot({ path: 'scripts/shot-sharecard.png' })
+    await page.click('button[aria-label="Close Share Card Studio"]')
+    await page.waitForTimeout(250)
+  }
+
+  // Restore Tropical Bloom before Fit Discord & subsequent media clear checks
+  await page.click('.samples-row button:has-text("Tropical Bloom")')
+  await page.waitForTimeout(300)
   const fitDiscordBtn = page.locator('.fit-discord-btn')
   if (await fitDiscordBtn.isVisible()) {
     await fitDiscordBtn.click()
@@ -757,21 +791,25 @@ try {
     results.ok = false
     errors.push('landing sections incomplete: ' + JSON.stringify(sections))
   }
-  // test Landing Hero interactive sample switcher before screenshot
+  // test Landing Live Interactive Hero (Event Horizon 3D + Live HUD + Webcam CTA + Scene Switcher)
+  const heroLiveHudVisible = await page.locator('.hero-live-hud').isVisible()
+  const heroWebcamVisible = await page.locator('.hero-webcam-btn').isVisible()
   const heroScenePills = await page.locator('.hero-sample-pill').count()
-  console.log('HERO SAMPLE PILLS COUNT:', heroScenePills)
-  if (heroScenePills < 4) {
+  console.log('HERO LIVE HUD:', heroLiveHudVisible, 'HERO WEBCAM BTN:', heroWebcamVisible, 'HERO SAMPLE PILLS:', heroScenePills)
+  if (!heroLiveHudVisible || !heroWebcamVisible || heroScenePills < 6) {
     results.ok = false
-    errors.push(`Expected >= 4 hero sample pills, found ${heroScenePills}`)
-  } else {
-    await page.click('.hero-sample-pill >> text=City Lights')
-    await page.waitForTimeout(300)
-    await page.click('.hero-sample-pill >> text=Tropical Bloom')
-    await page.waitForTimeout(300)
-    await page.evaluate(() => window.scrollTo(0, 0))
-    await page.waitForTimeout(200)
+    errors.push(`Hero interactive check failed: hud=${heroLiveHudVisible}, cam=${heroWebcamVisible}, pills=${heroScenePills}`)
   }
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page.waitForTimeout(350)
   await page.screenshot({ path: 'scripts/shot-landing.png', fullPage: false })
+
+  // Switch hero to Cyber Visor 3D + Matrix Rain and capture second hero screenshot for visual audit
+  await page.click('.hero-sample-pill >> text=Cyber Visor 3D')
+  await page.click('.style-tab >> text=Matrix Rain')
+  await page.evaluate(() => window.scrollTo(0, 140))
+  await page.waitForTimeout(450)
+  await page.screenshot({ path: 'scripts/shot-landing-cyberhelm.png', fullPage: false })
 
   // test Landing Animations Showcase
   const animCardsCount = await page.locator('#animations .animated-art-card').count()

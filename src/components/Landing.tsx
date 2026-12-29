@@ -6,6 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { sampleGrid } from '../engine/image'
 import { renderGrid, sampleDims } from '../engine/render'
 import { applyEffects } from '../engine/effects'
+import { applyLivingMotion, type LivingMotionMode, type MotionCursor } from '../engine/livingMotion'
 import { cloneSettings, DEFAULT_SETTINGS, type FxId, type ModeId, type Settings } from '../types'
 import { FX_DEFS, MODES, RECIPES } from '../catalog'
 import { SAMPLES } from '../samples'
@@ -37,18 +38,18 @@ const SHOWCASE_MODES: ModeId[] = [
 ]
 
 const GALLERY: { sample: string; mode: ModeId; label: string }[] = [
-  { sample: 'tropical', mode: 'characters', label: 'Tropical Bloom · Characters' },
-  { sample: 'tropical', mode: 'dither', label: 'Tropical Bloom · Dither' },
-  { sample: 'tropical', mode: 'lego', label: 'Tropical Bloom · LEGO' },
-  { sample: 'sunset', mode: 'characters', label: 'Sunset Peaks · Characters' },
-  { sample: 'sunset', mode: 'halftone-cmyk', label: 'Sunset Peaks · Halftone CMYK' },
-  { sample: 'sunset', mode: 'prism', label: 'Sunset Peaks · Prism' },
-  { sample: 'neongrid', mode: 'neon', label: 'Neon Grid · Neon' },
-  { sample: 'city', mode: 'crossstitch', label: 'City Lights · Cross Stitch' },
+  { sample: 'singularity', mode: 'characters', label: 'Event Horizon 3D · Characters' },
+  { sample: 'cyberhelm', mode: 'matrix-rain', label: 'Cyber Visor 3D · Matrix Rain' },
+  { sample: 'chrometorus', mode: 'thermal', label: 'Liquid Chrome 3D · Thermal FLIR' },
+  { sample: 'bioluminescent', mode: 'neon', label: 'Bioluminescent · Neon' },
+  { sample: 'singularity', mode: 'braille-dense', label: 'Event Horizon 3D · Braille' },
+  { sample: 'cyberhelm', mode: 'cyberterminal', label: 'Cyber Visor 3D · Cyber Terminal' },
+  { sample: 'chrometorus', mode: 'dither', label: 'Liquid Chrome 3D · Dither' },
+  { sample: 'bioluminescent', mode: 'ledmatrix', label: 'Bioluminescent · LED Matrix' },
+  { sample: 'neongrid', mode: 'vhs', label: 'Neon Grid · VHS' },
   { sample: 'city', mode: 'blueprint', label: 'City Lights · Blueprint' },
   { sample: 'aurora', mode: 'aurora', label: 'Aurora Peaks · Aurora' },
-  { sample: 'aurora', mode: 'characters', label: 'Aurora Peaks · Characters' },
-  { sample: 'neongrid', mode: 'vhs', label: 'Neon Grid · VHS' },
+  { sample: 'tropical', mode: 'lego', label: 'Tropical Bloom · LEGO' },
 ]
 
 const HOWTO_STEPS = [
@@ -193,6 +194,7 @@ const FEATURED_ANIMATIONS = FEATURED_SLUGS.map((slug) => NATIVE_PIECES.find((p) 
 
 export interface LandingProps {
   onOpenStudio: () => void
+  onOpenWebcam?: () => void
   onOpenWithFile: (f: File) => void
   onOpenWithSample: (sampleId: string, mode: ModeId) => void
   onApplyRecipe: (recipeId: string) => void
@@ -205,6 +207,7 @@ export interface LandingProps {
 
 export default function Landing({
   onOpenStudio,
+  onOpenWebcam,
   onOpenWithFile,
   onOpenWithSample,
   onApplyRecipe,
@@ -215,8 +218,16 @@ export default function Landing({
   onOpenMcp,
 }: LandingProps) {
   const [mode, setMode] = useState<ModeId>('characters')
-  const [heroSampleId, setHeroSampleId] = useState<string>('tropical')
-  const [pos, setPos] = useState(50)
+  const [heroSampleId, setHeroSampleId] = useState<string>('singularity')
+  const [heroMotion, setHeroMotion] = useState<LivingMotionMode>('magnet')
+  const [heroLive, setHeroLive] = useState<boolean>(() => {
+    try {
+      return !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    } catch {
+      return true
+    }
+  })
+  const [pos, setPos] = useState(46)
   const [dragging, setDragging] = useState(false)
   const [fileDragOver, setFileDragOver] = useState(false)
   const [showDisclaimers, setShowDisclaimers] = useState(false)
@@ -226,6 +237,8 @@ export default function Landing({
   const landingToastTimerRef = useRef<number | null>(null)
   const beforeRef = useRef<HTMLCanvasElement>(null)
   const afterRef = useRef<HTMLCanvasElement>(null)
+  const baseAfterRef = useRef<HTMLCanvasElement | null>(null)
+  const heroCursorRef = useRef<MotionCursor>({ x: 0, y: 0, active: false })
   const fileRef = useRef<HTMLInputElement>(null)
   const srcCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map())
 
@@ -285,11 +298,13 @@ export default function Landing({
     }
     const after = afterRef.current
     if (!after) return
+    if (!baseAfterRef.current) baseAfterRef.current = document.createElement('canvas')
+    const baseAfter = baseAfterRef.current
     const settings = cloneSettings(DEFAULT_SETTINGS)
     settings.mode = m
     settings.cols = 180
-    settings.saturation = 130
-    settings.contrast = 108
+    settings.saturation = 135
+    settings.contrast = 112
     const aspect = src.width / src.height
     const dims = sampleDims(settings.cols, aspect, m)
     const grid = sampleGrid(src, src.width, src.height, dims.cols, dims.rows, {
@@ -299,12 +314,52 @@ export default function Landing({
       gamma: settings.gamma,
       invert: false,
     }, null, 0.6)
-    renderGrid(after, grid, settings, { time: 0, seed: settings.glitchSeed, src })
+    renderGrid(baseAfter, grid, settings, { time: 0, seed: settings.glitchSeed, src })
+    after.width = baseAfter.width
+    after.height = baseAfter.height
+    const actx = after.getContext('2d')
+    if (actx) actx.drawImage(baseAfter, 0, 0)
   }, [])
 
   useEffect(() => {
     renderHero(mode, heroSampleId)
   }, [mode, heroSampleId, renderHero])
+
+  // Silky real-time living motion & interactive magnetic cursor field on the Hero ASCII stage
+  useEffect(() => {
+    if (!heroLive || heroMotion === 'off') {
+      const after = afterRef.current
+      const base = baseAfterRef.current
+      if (after && base && base.width > 0) {
+        const actx = after.getContext('2d')
+        if (actx) {
+          actx.clearRect(0, 0, after.width, after.height)
+          actx.drawImage(base, 0, 0)
+        }
+      }
+      return
+    }
+    let raf = 0
+    let last = 0
+    const tick = (now: number) => {
+      if (now - last >= 33) {
+        last = now
+        const after = afterRef.current
+        const base = baseAfterRef.current
+        if (after && base && base.width > 0) {
+          const actx = after.getContext('2d')
+          if (actx) {
+            actx.clearRect(0, 0, after.width, after.height)
+            actx.drawImage(base, 0, 0)
+            applyLivingMotion(after, heroMotion, now / 1000, heroCursorRef.current)
+          }
+        }
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [heroLive, heroMotion, mode, heroSampleId])
 
   const updatePos = (clientX: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
@@ -408,50 +463,101 @@ export default function Landing({
           watermark, no upload — your images never leave your device.
         </p>
 
-        <div
-          className="ba-slider"
-          onPointerDown={(e) => {
-            setDragging(true)
-            e.currentTarget.setPointerCapture(e.pointerId)
-            updatePos(e.clientX, e.currentTarget)
-          }}
-          onPointerMove={(e) => {
-            if (dragging) updatePos(e.clientX, e.currentTarget)
-          }}
-          onPointerUp={() => setDragging(false)}
-          onPointerCancel={() => setDragging(false)}
-        >
-          <canvas
-            ref={beforeRef}
-            className="ba-canvas before"
-            role="img"
-            aria-label="Original source image before ASCII conversion"
-          />
-          <canvas
-            ref={afterRef}
-            className="ba-canvas after"
-            role="img"
-            aria-label={`ASCII art render in ${activeLabel} style`}
-            style={{ clipPath: `inset(0 0 0 ${pos}%)` }}
-          />
+        <div className="hero-stage-shell">
+          <div className="hero-live-hud">
+            <span className="hero-live-status">
+              <span className={`hero-live-dot ${heroLive ? 'on' : ''}`} aria-hidden="true" />
+              {heroLive ? 'LIVE ENGINE · MOVE CURSOR OR DRAG SPLIT' : 'PAUSED · DRAG SPLIT TO COMPARE'}
+            </span>
+            <div className="hero-motion-pills" role="group" aria-label="Hero live motion effect">
+              {([
+                ['magnet', '🧲 Magnet'],
+                ['matrix', '💻 Matrix'],
+                ['liquid', '🌊 Liquid'],
+                ['pulse', '⚡ Pulse'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`hero-hud-pill ${heroLive && heroMotion === id ? 'active' : ''}`}
+                  onClick={() => {
+                    setHeroMotion(id)
+                    setHeroLive(true)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="hero-hud-pill"
+                onClick={() => setHeroLive((v) => !v)}
+                aria-label={heroLive ? 'Pause live hero animation' : 'Play live hero animation'}
+                title={heroLive ? 'Pause live animation' : 'Play live animation'}
+              >
+                {heroLive ? '⏸' : '▶'}
+              </button>
+            </div>
+          </div>
+
           <div
-            className="ba-divider"
-            style={{ left: `${pos}%` }}
-            role="slider"
-            aria-label="Comparison slider position"
-            aria-valuenow={Math.round(pos)}
-            aria-valuemin={4}
-            aria-valuemax={96}
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft') setPos((p) => Math.max(4, p - 5))
-              if (e.key === 'ArrowRight') setPos((p) => Math.min(96, p + 5))
+            className="ba-slider"
+            onPointerDown={(e) => {
+              setDragging(true)
+              e.currentTarget.setPointerCapture(e.pointerId)
+              updatePos(e.clientX, e.currentTarget)
+            }}
+            onPointerMove={(e) => {
+              const after = afterRef.current
+              if (after) {
+                const rect = e.currentTarget.getBoundingClientRect()
+                heroCursorRef.current = {
+                  x: ((e.clientX - rect.left) / rect.width) * after.width,
+                  y: ((e.clientY - rect.top) / rect.height) * after.height,
+                  active: true,
+                }
+              }
+              if (dragging) updatePos(e.clientX, e.currentTarget)
+            }}
+            onPointerUp={() => setDragging(false)}
+            onPointerCancel={() => setDragging(false)}
+            onPointerLeave={() => {
+              setDragging(false)
+              heroCursorRef.current.active = false
             }}
           >
-            <span className="ba-grip">◂ ▸</span>
+            <canvas
+              ref={beforeRef}
+              className="ba-canvas before"
+              role="img"
+              aria-label="Original source image before ASCII conversion"
+            />
+            <canvas
+              ref={afterRef}
+              className="ba-canvas after"
+              role="img"
+              aria-label={`ASCII art render in ${activeLabel} style`}
+              style={{ clipPath: `inset(0 0 0 ${pos}%)` }}
+            />
+            <div
+              className="ba-divider"
+              style={{ left: `${pos}%` }}
+              role="slider"
+              aria-label="Comparison slider position"
+              aria-valuenow={Math.round(pos)}
+              aria-valuemin={4}
+              aria-valuemax={96}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') setPos((p) => Math.max(4, p - 5))
+                if (e.key === 'ArrowRight') setPos((p) => Math.min(96, p + 5))
+              }}
+            >
+              <span className="ba-grip">◂ ▸</span>
+            </div>
+            <span className="ba-tag left">Original · {SAMPLES.find((s) => s.id === heroSampleId)?.name ?? '3D'}</span>
+            <span className="ba-tag right">ASCII · {activeLabel}</span>
           </div>
-          <span className="ba-tag left">Before</span>
-          <span className="ba-tag right">After · {activeLabel}</span>
         </div>
 
         <div className="style-switcher" role="tablist" aria-label="Preview style">
@@ -489,11 +595,22 @@ export default function Landing({
           <button
             type="button"
             className="btn primary big"
-            onClick={() => (heroSampleId === 'tropical' && mode === 'characters' ? onOpenStudio() : onOpenWithSample(heroSampleId, mode))}
+            onClick={() => onOpenWithSample(heroSampleId, mode)}
             aria-label="Open Studio workspace"
           >
             Open Studio — it&rsquo;s free
           </button>
+          {onOpenWebcam && (
+            <button
+              type="button"
+              className="btn big hero-webcam-btn"
+              onClick={onOpenWebcam}
+              aria-label="Launch Live Webcam ASCII Mirror in Studio"
+              title="Turn your live webcam into glowing Matrix Rain or ASCII art locally in your browser"
+            >
+              📷 Live Webcam Mirror
+            </button>
+          )}
           <button type="button" className="btn big" onClick={() => fileRef.current?.click()} aria-label="Upload photo or video to ASCII">
             Try photo or video
           </button>
@@ -601,7 +718,7 @@ export default function Landing({
                 onClick={() => onOpenWithSample('tropical', m)}
                 aria-label={`Try style: ${def?.label ?? m}`}
               >
-                <MiniCanvas sampleId="tropical" mode={m} cols={64} className="showcase-canvas" ariaLabel={def?.label ?? m} />
+                <MiniCanvas sampleId="cyberhelm" mode={m} cols={64} className="showcase-canvas" ariaLabel={def?.label ?? m} />
                 <b>{def?.label ?? m}</b>
                 <small>{def?.blurb ?? ''}</small>
               </button>

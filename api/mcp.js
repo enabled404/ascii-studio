@@ -68,7 +68,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       name: 'asciipro-mcp-server',
-      version: '3.4.0',
+      version: '4.0.0',
       description: 'Production-Grade Model Context Protocol (MCP) Server for ASCII Studio',
       homepage: 'https://asciipro.vercel.app',
       endpoint: 'https://asciipro.vercel.app/api/mcp',

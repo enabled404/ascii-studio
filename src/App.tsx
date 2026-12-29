@@ -7,12 +7,13 @@ import { sampleGrid, applyLightingToGrid, generateProceduralCanvas, calibrateCha
 import { renderGrid, sampleDims, textArt, resolveCharRamp, WARP_MODES, isTextMode, resetPhysicsParticles, renderTextLayers } from './engine/render'
 import { applyEffects } from './engine/effects'
 import {
-  downloadBlob, downloadText, exportPNG, exportJPG, exportWebP, exportSized, exportTerminalCard, exportGIF, exportHTML,
+  downloadBlob, downloadText, exportPNG, exportJPG, exportWebP, exportSized, exportTerminalCard, exportContactSheet, exportGIF, exportHTML,
   exportTXT, exportSVG, exportANSI, exportMarkdown, exportJSON, recordVideo, copyTextToClipboard, copyCanvasToClipboard,
   exportReactComponent, exportWebComponent, exportPythonScript, exportCHeader,
   encodeSettings, decodeSettings, shareLink, settingsFromHash,
   createZip, processBatchImagesToZip, type BatchFormat, renderExportCanvas,
 } from './engine/exporters'
+import { applyLivingMotion, LIVING_MOTION_MODES, type LivingMotionMode } from './engine/livingMotion'
 import {
   MAX_SAVED_PRESETS,
   buildPresetsExportJson,
@@ -64,6 +65,7 @@ const AnimatedPlayerModal = lazy(() => import('./components/AnimatedPlayerModal'
 const VisualizerStudio = lazy(() => import('./components/VisualizerStudio'))
 const McpModal = lazy(() => import('./components/McpModal'))
 const CommandPalette = lazy(() => import('./components/CommandPalette'))
+const ShareCardModal = lazy(() => import('./components/ShareCardModal'))
 
 interface ToastNotice {
   id: number
@@ -244,6 +246,12 @@ export default function App() {
     return 'landing'
   })
   const pendingFileRef = useRef<File | null>(null)
+  const pendingWebcamRef = useRef(false)
+  const [livingMotion, setLivingMotion] = useState<LivingMotionMode>('off')
+  const livingMotionRef = useRef<LivingMotionMode>('off')
+  livingMotionRef.current = livingMotion
+  const [showShareCardModal, setShowShareCardModal] = useState(false)
+  const [shareCardArtCanvas, setShareCardArtCanvas] = useState<HTMLCanvasElement | null>(null)
   const [toastState, setToastState] = useState<ToastNotice | null>(null)
   const toastTimerRef = useRef<number | null>(null)
   const toastSeqRef = useRef(0)
@@ -906,6 +914,9 @@ export default function App() {
     gridRef.current = grid
     renderGrid(out, grid, s, { time: effectiveTime, seed: glitchSeed, src, stamps: stampsRef.current, cursor: cursorRef.current })
     applyEffects(out, s, effectiveTime)
+    if (livingMotionRef.current !== 'off') {
+      applyLivingMotion(out, livingMotionRef.current, effectiveTime, cursorRef.current)
+    }
 
     if (maskHasContent && maskCanvasRef.current) {
       const pctx = out.getContext('2d')
@@ -978,7 +989,7 @@ export default function App() {
     }
   }, [])
 
-  const isLive = source.kind === 'video' || source.kind === 'webcam' || source.kind === 'animation' || audioActive || settings.mode === 'matrix-rain' || settings.mode === 'matrix-cascade' || settings.mode === 'ascii-particles' || settings.fx.vhsTracking.enabled
+  const isLive = source.kind === 'video' || source.kind === 'webcam' || source.kind === 'animation' || audioActive || livingMotion !== 'off' || settings.mode === 'matrix-rain' || settings.mode === 'matrix-cascade' || settings.mode === 'ascii-particles' || settings.fx.vhsTracking.enabled
   useEffect(() => {
     let raf = 0
     let last = 0
@@ -1160,6 +1171,53 @@ export default function App() {
     }
   }, [withGrid, showToast, maskHasContent, maskInvert, source.name])
 
+  const openWebcamFromLanding = useCallback(() => {
+    pendingWebcamRef.current = true
+    setView('studio')
+  }, [])
+
+  useEffect(() => {
+    if (view === 'studio' && pendingWebcamRef.current) {
+      pendingWebcamRef.current = false
+      void startWebcam()
+    }
+  }, [view, startWebcam])
+
+  const openShareCardStudio = useCallback(() => {
+    const g = gridRef.current
+    if (!g) {
+      showToast('Nothing to frame yet')
+      return
+    }
+    const mCanvas = maskHasContent ? maskCanvasRef.current : null
+    const art = renderExportCanvas(g, settingsRef.current, 2, 0, srcCanvasRef.current, mCanvas, maskInvert, stampsRef.current)
+    if (livingMotionRef.current !== 'off') {
+      applyLivingMotion(art, livingMotionRef.current, 1.2)
+    }
+    setShareCardArtCanvas(art)
+    setShowShareCardModal(true)
+  }, [maskHasContent, maskInvert, showToast])
+
+  const doExportContactSheet = useCallback(async (showWatermark: boolean) => {
+    const src = srcCanvasRef.current
+    if (!src || src.width === 0) {
+      showToast('Nothing to export yet')
+      return
+    }
+    setExporting(true)
+    showToast('Rendering 4-Style Viral Contact Sheet (2×2 PNG)…')
+    try {
+      const labels = Object.fromEntries(MODES.map((m) => [m.id, m.label]))
+      const blob = await exportContactSheet(src, settingsRef.current, labels, source.name, showWatermark)
+      downloadBlob(blob, 'ascii-studio-4up-matrix.png')
+      showToast('4-Style Viral Contact Sheet exported (1600×1140 PNG)!')
+    } catch (e) {
+      showToast(`Contact sheet failed: ${e instanceof Error ? e.message : 'unknown error'}`)
+    } finally {
+      setExporting(false)
+    }
+  }, [source.name, showToast])
+
   const doExportGIF = useCallback(async () => {
     setExporting(true)
     setGifProgress({ current: 0, total: 12 })
@@ -1168,10 +1226,11 @@ export default function App() {
       const blob = await withGrid((g) => exportGIF(
         g, settingsRef.current, 12, 100, srcCanvasRef.current, mCanvas, maskInvert, stampsRef.current,
         (current, total) => setGifProgress({ current, total }),
+        livingMotionRef.current,
       ))
       if (blob) {
         downloadBlob(blob, 'ascii-studio.gif')
-        showToast('Animated GIF exported (12 frames)')
+        showToast(`Animated GIF exported (12 frames${livingMotionRef.current !== 'off' ? ` · ${livingMotionRef.current}` : ''})`)
       }
     } catch (e) {
       showToast(`GIF export failed: ${e instanceof Error ? e.message : 'unknown error'}`)
@@ -1203,16 +1262,18 @@ export default function App() {
     const aspect = src && src.height > 0 ? src.width / src.height : 1.5
     const mode = settingsRef.current.mode
     const isBraille = mode === 'braille' || mode === 'braille-dense'
+    // Target <= 1550 chars so text fits comfortably under Discord's 2,000-char limit even with code fences or audio modulation
     let targetCols = 24
     for (let c = 90; c >= 24; c--) {
       const d = sampleDims(c, aspect, mode)
       const chCols = isBraille ? Math.floor(d.cols / 2) : d.cols
       const chRows = isBraille ? Math.floor(d.rows / 4) : d.rows
-      if (chCols * chRows + chRows <= 1940) {
+      if (chCols * chRows + chRows <= 1550) {
         targetCols = c
         break
       }
     }
+    lastStatsRef.current = 0
     pushHistory(settingsRef.current)
     patch({ cols: targetCols })
     showToast(`Adjusted to ${targetCols} columns to fit inside a Discord message`)
@@ -1866,6 +1927,11 @@ export default function App() {
             srcCanvasRef.current,
           )
           results.terminalCardBytes = card.size
+          if (srcCanvasRef.current) {
+            const labels = Object.fromEntries(MODES.map((m) => [m.id, m.label]))
+            const sheet = await exportContactSheet(srcCanvasRef.current, settingsRef.current, labels, 'Tropical Bloom', false)
+            results.contactSheetBytes = sheet.size
+          }
           results.svgLen = exportSVG(g, settingsRef.current).length
           results.ansiLen = exportANSI(g, settingsRef.current).length
           results.markdownLen = exportMarkdown(g, settingsRef.current).length
@@ -2091,11 +2157,19 @@ export default function App() {
     },
     {
       id: 'act-export-card',
-      label: 'Export Terminal Share Card (16:9 PNG)',
-      hint: 'Framed dark terminal showcase poster ready for X/Twitter, Reddit & Discord',
+      label: 'Open Share Card Studio (5 Gallery Themes)',
+      hint: 'Live preview framed Terminal, 1984 CRT, Museum, Cyber HUD & Holographic posters',
       badge: 'Share',
-      keywords: 'social card twitter x reddit screenshot frame poster',
-      run: () => { setView('studio'); void doExportTerminalCard('16:9', false) },
+      keywords: 'social card twitter x reddit screenshot frame poster crt gallery',
+      run: () => { setView('studio'); openShareCardStudio() },
+    },
+    {
+      id: 'act-export-contact-sheet',
+      label: 'Export 4-Style Viral Contact Sheet (2×2 PNG)',
+      hint: 'Render your image side-by-side in 4 contrasting iconic styles in one poster',
+      badge: 'Viral',
+      keywords: '4up grid matrix comparison collage sheet poster',
+      run: () => { setView('studio'); void doExportContactSheet(false) },
     },
     {
       id: 'act-export-4k',
@@ -2183,7 +2257,7 @@ export default function App() {
       run: () => openDisclaimers(null),
     },
   ], [
-    openQuickSaveDialog, source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportTerminalCard, doExportPNG,
+    openQuickSaveDialog, openShareCardStudio, doExportContactSheet, source.kind, surpriseMe, captureWebcamSnapshot, startWebcam, doExportPNG,
     doExportSVG, copyText, copyReactComponent, toggleFullscreen, copyShareLink,
     resetSettings, openDisclaimers,
   ])
@@ -2294,6 +2368,7 @@ export default function App() {
       <>
         <Landing
           onOpenStudio={() => setView('studio')}
+          onOpenWebcam={openWebcamFromLanding}
           onOpenWithFile={openWithFile}
           onOpenWithSample={(sampleId, mode) => {
             loadSample(sampleId)
@@ -2344,7 +2419,18 @@ export default function App() {
               onToast={showToast}
             />
           )}
-          {showCommandPalette && (
+          {showShareCardModal && (
+          <ShareCardModal
+            open={showShareCardModal}
+            onClose={() => setShowShareCardModal(false)}
+            artCanvas={shareCardArtCanvas}
+            bgColor={settings.bg}
+            defaultTitle={source.name}
+            subtitle={`${MODES.find((m) => m.id === settings.mode)?.label ?? settings.mode} · ${stats.cols}×${stats.rows}`}
+            onToast={showToast}
+          />
+        )}
+        {showCommandPalette && (
             <CommandPalette
               open={showCommandPalette}
               onClose={() => setShowCommandPalette(false)}
@@ -3383,6 +3469,32 @@ export default function App() {
                 )}
               </>
             )}
+            <div className="motion-pill-bar" role="group" aria-label="Living Motion engine for any photo">
+              <span className="motion-pill-label">⚡ Motion:</span>
+              {LIVING_MOTION_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`btn small motion-pill-btn ${livingMotion === m.id ? 'active' : ''}`}
+                  aria-pressed={livingMotion === m.id}
+                  onClick={() => {
+                    setLivingMotion(m.id)
+                    if (m.id !== 'off') showToast(`Living Motion: ${m.label} — exports directly to GIF & MP4!`)
+                  }}
+                  title={m.hint}
+                >
+                  {m.short}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn small highlight-btn"
+              onClick={openShareCardStudio}
+              title="Open visual Share Card Studio (5 gallery themes, 4 aspect ratios)"
+            >
+              ✨ Share Card
+            </button>
             <button
               type="button"
               className={`btn small stage-save-preset-btn ${activePresetDirty ? 'dirty' : ''}`}
@@ -4456,7 +4568,9 @@ export default function App() {
               onExportWebP={() => void doExportWebP()}
               onExportSVG={doExportSVG}
               onExportSized={(w, h, label) => void doExportSized(w, h, label)}
+              onOpenShareCardStudio={openShareCardStudio}
               onExportTerminalCard={(aspect, wm) => void doExportTerminalCard(aspect, wm)}
+              onExportContactSheet={(wm) => void doExportContactSheet(wm)}
               onExportGIF={() => void doExportGIF()}
               onRecordVideo={() => void doRecordVideo()}
               onExportHTML={() => void doExportHTML()}
@@ -4651,6 +4765,17 @@ export default function App() {
           <McpModal
             open={showMcpModal}
             onClose={() => setShowMcpModal(false)}
+            onToast={showToast}
+          />
+        )}
+        {showShareCardModal && (
+          <ShareCardModal
+            open={showShareCardModal}
+            onClose={() => setShowShareCardModal(false)}
+            artCanvas={shareCardArtCanvas}
+            bgColor={settings.bg}
+            defaultTitle={source.name}
+            subtitle={`${MODES.find((m) => m.id === settings.mode)?.label ?? settings.mode} · ${stats.cols}×${stats.rows}`}
             onToast={showToast}
           />
         )}

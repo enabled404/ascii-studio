@@ -18,7 +18,7 @@ import {
   getCatalogPieces,
 } from '../packages/mcp-server/index.js'
 
-const VERSION = '3.4.0'
+const VERSION = '4.0.0'
 
 function parseArgs(args) {
   const flags = {}

@@ -2,6 +2,15 @@
 
 All notable changes to **ASCII Studio** are documented in this file.
 
+## [4.0.0] - 2026-12-30
+
+### Added
+- **Breathtaking Procedural 3D Scenes**: Engineered 4 high-contrast raymarched and volumetric procedural scenes—**Event Horizon 3D** (gravitational black hole accretion disk), **Cyber Visor 3D** (dual-rim cyberpunk helmet portrait), **Liquid Chrome 3D** (iridescent Fresnel torus knot), and **Bioluminescent** (luminous deep-sea jellyfish)—as showcase artwork across the Hero, Gallery, and Studio.
+- **Live Interactive 60 FPS Hero + Instant Webcam Mirror CTA**: Transformed the homepage hero into a living, breathing showcase with a real-time interactive magnetic cursor field (`Magnet`, `Matrix`, `Liquid`, `Pulse` modes + `Pause/Play` with `prefers-reduced-motion` respect), live telemetry bezel, ambient aurora lighting, and a 1-click **Live Webcam Mirror** launch button straight from the homepage.
+- **Living Motion Engine for Any Static Photo**: Added an in-studio `⚡ Motion` engine (`Liquid Wave`, `Matrix Rain`, `Cyber Pulse`, `Orbit Light`, `Cursor Magnet`) that turns any uploaded photo, selfie, or artwork into living animated ASCII across all 106 styles and exports directly into looping Animated GIF and MP4/WebM video.
+- **Interactive Share Card Studio (5 Gallery Themes & 4 Aspect Ratios)**: Built a live-preview modal framing any creation into **macOS Terminal**, **1984 CRT Monitor**, **Cyberpunk HUD**, **Museum Gallery**, or **Holographic Foil** posters across `16:9`, `1:1`, `4:5`, and `9:16` sizes with custom title, creator `@handle`, 1-click PNG download, and clipboard image copy.
+- **4-Style Viral Contact Sheet Exporter**: Added 1-click export of a `1600×1140` 2×2 gallery grid comparing your active style alongside 3 contrasting iconic styles from the same image.
+
 ## [3.4.0] - 2026-12-29
 
 ### Added

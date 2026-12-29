@@ -3,10 +3,11 @@
 // Original code written for ASCII Studio.
 
 import { GIFEncoder, quantize, applyPalette } from 'gifenc'
-import { sampleGrid, type Grid } from './image'
-import type { Settings } from '../types'
-import { renderGrid, textArt, htmlArt, svgArt, ansiArt, markdownArt, jsonGrid, sampleDims, renderTextLayers } from './render'
+import { sampleGrid, applyLightingToGrid, type Grid } from './image'
+import { cloneSettings, type ModeId, type Settings } from '../types'
+import { renderGrid, textArt, htmlArt, svgArt, ansiArt, markdownArt, jsonGrid, sampleDims, renderTextLayers, WARP_MODES } from './render'
 import { applyEffects } from './effects'
+import { applyLivingMotion, type LivingMotionMode } from './livingMotion'
 import { mergeAndSanitizeSettings, parseAnySettingsCode, sparseEncodeObject } from './presets'
 
 /** Yield back to the main thread during heavy multi-frame / batch work to preserve INP. */
@@ -157,11 +158,23 @@ export function exportSized(
   })
 }
 
+export type ShareCardTheme = 'terminal' | 'crt' | 'gallery' | 'cyber-hud' | 'holographic'
+export type ShareCardAspect = '16:9' | '1:1' | '4:5' | '9:16'
+
 export interface TerminalCardOptions {
-  aspect: '16:9' | '1:1'
+  aspect: ShareCardAspect
+  theme?: ShareCardTheme
   title: string
   subtitle: string
+  handle?: string
   showWatermark: boolean
+}
+
+export function cardDimensions(aspect: ShareCardAspect): [number, number] {
+  if (aspect === '1:1') return [1200, 1200]
+  if (aspect === '4:5') return [1080, 1350]
+  if (aspect === '9:16') return [1080, 1920]
+  return [1600, 900]
 }
 
 function drawRoundedRectPath(
@@ -187,9 +200,298 @@ function drawRoundedRectPath(
 }
 
 /**
- * Render a polished, social-ready framed Terminal Showcase Card PNG (1600x900 16:9 or 1200x1200 1:1)
- * complete with ambient backdrop, macOS/retro terminal window chrome, and high-res artwork.
+ * Draw a gallery-grade framed Share Card onto any target Canvas (used for both
+ * live interactive preview in ShareCardModal and full-resolution PNG export).
  */
+export function drawShowcaseCardToCanvas(
+  target: HTMLCanvasElement,
+  art: HTMLCanvasElement,
+  bgColor: string,
+  opts: TerminalCardOptions,
+): void {
+  const [w, h] = cardDimensions(opts.aspect)
+  if (target.width !== w || target.height !== h) {
+    target.width = w
+    target.height = h
+  }
+  const ctx = target.getContext('2d')
+  if (!ctx) return
+  const theme = opts.theme ?? 'terminal'
+  const safeBg = sanitizeExportColor(bgColor, '#040406')
+  const isPortrait = h > w
+
+  // 1. Backdrop per theme
+  if (theme === 'gallery') {
+    const bg = ctx.createRadialGradient(w * 0.5, h * 0.25, 40, w * 0.5, h * 0.5, Math.max(w, h) * 0.85)
+    bg.addColorStop(0, '#f7f5ef')
+    bg.addColorStop(0.6, '#eae6dc')
+    bg.addColorStop(1, '#d8d2c4')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, w, h)
+  } else if (theme === 'crt') {
+    const bg = ctx.createRadialGradient(w * 0.5, h * 0.45, 30, w * 0.5, h * 0.5, Math.max(w, h) * 0.8)
+    bg.addColorStop(0, '#181c1a')
+    bg.addColorStop(0.55, '#0c0e0d')
+    bg.addColorStop(1, '#040505')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, w, h)
+  } else if (theme === 'cyber-hud') {
+    const bg = ctx.createLinearGradient(0, 0, w, h)
+    bg.addColorStop(0, '#040610')
+    bg.addColorStop(0.5, '#080e20')
+    bg.addColorStop(1, '#05040d')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, w, h)
+    // Technical grid lines
+    ctx.strokeStyle = 'rgba(5, 217, 232, 0.08)'
+    ctx.lineWidth = 1
+    const step = 44
+    for (let x = 0; x < w; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke()
+    }
+    for (let y = 0; y < h; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke()
+    }
+  } else if (theme === 'holographic') {
+    const bg = ctx.createLinearGradient(0, 0, w, h)
+    bg.addColorStop(0, '#0b0618')
+    bg.addColorStop(0.35, '#190a2e')
+    bg.addColorStop(0.7, '#081b2e')
+    bg.addColorStop(1, '#06060d')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, w, h)
+    const sheen = ctx.createLinearGradient(0, h, w, 0)
+    sheen.addColorStop(0, 'rgba(255, 42, 109, 0.24)')
+    sheen.addColorStop(0.35, 'rgba(242, 101, 34, 0.16)')
+    sheen.addColorStop(0.65, 'rgba(5, 217, 232, 0.24)')
+    sheen.addColorStop(1, 'rgba(124, 92, 255, 0.26)')
+    ctx.fillStyle = sheen
+    ctx.fillRect(0, 0, w, h)
+  } else {
+    // macOS Dark Terminal default
+    const baseGrad = ctx.createLinearGradient(0, 0, w, h)
+    baseGrad.addColorStop(0, '#07070d')
+    baseGrad.addColorStop(0.5, '#0d0e1a')
+    baseGrad.addColorStop(1, '#05050a')
+    ctx.fillStyle = baseGrad
+    ctx.fillRect(0, 0, w, h)
+
+    const glow1 = ctx.createRadialGradient(w * 0.18, h * 0.14, 20, w * 0.18, h * 0.14, w * 0.58)
+    glow1.addColorStop(0, 'rgba(242, 101, 34, 0.26)')
+    glow1.addColorStop(1, 'rgba(242, 101, 34, 0)')
+    ctx.fillStyle = glow1
+    ctx.fillRect(0, 0, w, h)
+
+    const glow2 = ctx.createRadialGradient(w * 0.84, h * 0.86, 20, w * 0.84, h * 0.86, w * 0.55)
+    glow2.addColorStop(0, 'rgba(5, 217, 232, 0.2)')
+    glow2.addColorStop(1, 'rgba(5, 217, 232, 0)')
+    ctx.fillStyle = glow2
+    ctx.fillRect(0, 0, w, h)
+  }
+
+  // 2. Frame geometry
+  const padX = Math.round(w * (isPortrait ? 0.075 : 0.062))
+  const padTop = Math.round(h * (isPortrait ? 0.08 : 0.072))
+  const footerReserve = (opts.showWatermark || opts.handle || theme === 'gallery') ? 54 : 24
+  const winX = padX
+  const winY = padTop
+  const winW = w - padX * 2
+  const winH = h - padTop - Math.round(h * 0.055) - footerReserve
+  const headerH = theme === 'gallery' ? 0 : theme === 'crt' ? 38 : 48
+  const radius = theme === 'gallery' ? 4 : theme === 'crt' ? 28 : 18
+
+  // Deep elevation shadow
+  ctx.save()
+  ctx.shadowColor = theme === 'gallery' ? 'rgba(0, 0, 0, 0.28)' : 'rgba(0, 0, 0, 0.78)'
+  ctx.shadowBlur = theme === 'gallery' ? 48 : 60
+  ctx.shadowOffsetY = theme === 'gallery' ? 26 : 24
+  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
+  ctx.fillStyle = theme === 'gallery' ? '#121216' : theme === 'crt' ? '#1e2120' : safeBg
+  ctx.fill()
+  ctx.restore()
+
+  // Clip inner frame
+  ctx.save()
+  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
+  ctx.clip()
+
+  if (theme === 'gallery') {
+    // Archival matte frame with dark artwork well
+    ctx.fillStyle = '#141418'
+    ctx.fillRect(winX, winY, winW, winH)
+    const mat = 26
+    ctx.fillStyle = '#f9f8f4'
+    ctx.fillRect(winX + 12, winY + 12, winW - 24, winH - 24)
+    ctx.fillStyle = safeBg
+    ctx.fillRect(winX + 12 + mat, winY + 12 + mat, winW - (12 + mat) * 2, winH - (12 + mat) * 2)
+  } else if (theme === 'crt') {
+    // Beveled retro CRT monitor housing
+    const bezelGrad = ctx.createLinearGradient(winX, winY, winX, winY + winH)
+    bezelGrad.addColorStop(0, '#2c302e')
+    bezelGrad.addColorStop(0.5, '#1d201e')
+    bezelGrad.addColorStop(1, '#141615')
+    ctx.fillStyle = bezelGrad
+    ctx.fillRect(winX, winY, winW, winH)
+
+    // Recessed phosphor CRT screen
+    const scrPad = 24
+    const scrBottom = 46
+    drawRoundedRectPath(ctx, winX + scrPad, winY + scrPad, winW - scrPad * 2, winH - scrPad - scrBottom, 22)
+    ctx.fillStyle = safeBg
+    ctx.fill()
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.8)'
+    ctx.lineWidth = 4
+    ctx.stroke()
+  } else {
+    ctx.fillStyle = safeBg
+    ctx.fillRect(winX, winY, winW, winH)
+    // Header bar
+    ctx.fillStyle = theme === 'cyber-hud' ? '#091124' : theme === 'holographic' ? 'rgba(20, 14, 38, 0.92)' : '#12131d'
+    ctx.fillRect(winX, winY, winW, headerH)
+    ctx.fillStyle = theme === 'cyber-hud' ? 'rgba(5, 217, 232, 0.35)' : 'rgba(255, 255, 255, 0.08)'
+    ctx.fillRect(winX, winY + headerH - 1, winW, 1)
+
+    const dotY = winY + headerH / 2
+    if (theme === 'cyber-hud') {
+      ctx.font = '700 12px "JetBrains Mono", ui-monospace, Menlo, monospace'
+      ctx.fillStyle = '#05d9e8'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('● SYS // LIVE RENDER', winX + 20, dotY)
+    } else {
+      const dots = ['#ff5f56', '#ffbd2e', '#27c93f']
+      dots.forEach((col, i) => {
+        ctx.beginPath()
+        ctx.arc(winX + 24 + i * 22, dotY, 6.5, 0, Math.PI * 2)
+        ctx.fillStyle = col
+        ctx.fill()
+      })
+    }
+
+    ctx.font = '600 14px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = '#d4d6e6'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(opts.title.slice(0, 48), winX + winW / 2, dotY)
+
+    ctx.font = '500 12px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = theme === 'cyber-hud' ? '#ff9b66' : '#8b90aa'
+    ctx.textAlign = 'right'
+    ctx.fillText(opts.subtitle.slice(0, 32), winX + winW - 22, dotY)
+  }
+
+  // Fit ASCII artwork cleanly inside content area
+  const insetX = theme === 'gallery' ? 46 : theme === 'crt' ? 36 : 18
+  const insetTop = theme === 'gallery' ? 46 : theme === 'crt' ? 36 : headerH + 16
+  const insetBottom = theme === 'gallery' ? 46 : theme === 'crt' ? 58 : 16
+  const bodyX = winX + insetX
+  const bodyY = winY + insetTop
+  const bodyW = winW - insetX * 2
+  const bodyH = winH - insetTop - insetBottom
+  const scale = Math.min(bodyW / art.width, bodyH / art.height)
+  const dw = art.width * scale
+  const dh = art.height * scale
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(art, bodyX + (bodyW - dw) / 2, bodyY + (bodyH - dh) / 2, dw, dh)
+
+  // CRT scanline & power LED detail
+  if (theme === 'crt') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.16)'
+    for (let y = bodyY; y < bodyY + bodyH; y += 4) {
+      ctx.fillRect(bodyX, y, bodyW, 1.5)
+    }
+    // Glowing green power LED + embossed badge on lower bezel
+    const ledY = winY + winH - 22
+    ctx.fillStyle = '#35d07f'
+    ctx.shadowColor = '#35d07f'
+    ctx.shadowBlur = 12
+    ctx.beginPath()
+    ctx.arc(winX + winW - 36, ledY, 4.5, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.shadowBlur = 0
+    ctx.font = '700 12px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = '#9aa59f'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(`${opts.title.slice(0, 36)} · ${opts.subtitle.slice(0, 26)}`, winX + 34, ledY)
+  }
+  ctx.restore()
+
+  // Outer border polish
+  drawRoundedRectPath(ctx, winX + 0.5, winY + 0.5, winW - 1, winH - 1, radius)
+  if (theme === 'holographic') {
+    const holo = ctx.createLinearGradient(winX, winY, winX + winW, winY + winH)
+    holo.addColorStop(0, '#05d9e8')
+    holo.addColorStop(0.33, '#ff2a6d')
+    holo.addColorStop(0.66, '#ffb347')
+    holo.addColorStop(1, '#7c5cff')
+    ctx.strokeStyle = holo
+    ctx.lineWidth = 2.5
+  } else if (theme === 'cyber-hud') {
+    ctx.strokeStyle = 'rgba(5, 217, 232, 0.55)'
+    ctx.lineWidth = 1.5
+  } else if (theme === 'gallery') {
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)'
+    ctx.lineWidth = 2
+  } else {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
+    ctx.lineWidth = 1.5
+  }
+  ctx.stroke()
+
+  // Cyber HUD corner brackets
+  if (theme === 'cyber-hud') {
+    const bLen = 28
+    ctx.strokeStyle = '#f26522'
+    ctx.lineWidth = 3
+    const corners: [number, number, number, number][] = [
+      [winX - 8, winY - 8, 1, 1],
+      [winX + winW + 8, winY - 8, -1, 1],
+      [winX - 8, winY + winH + 8, 1, -1],
+      [winX + winW + 8, winY + winH + 8, -1, -1],
+    ]
+    for (const [cx, cy, dx, dy] of corners) {
+      ctx.beginPath()
+      ctx.moveTo(cx + dx * bLen, cy)
+      ctx.lineTo(cx, cy)
+      ctx.lineTo(cx, cy + dy * bLen)
+      ctx.stroke()
+    }
+  }
+
+  // Footer caption / creator handle / optional site badge
+  const footY = winY + winH + 28
+  if (theme === 'gallery') {
+    ctx.font = '700 15px "Space Grotesk", Inter, system-ui, sans-serif'
+    ctx.fillStyle = '#18181f'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(opts.title.slice(0, 48), winX + 2, footY - 4)
+    ctx.font = '500 12px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = '#5c5a52'
+    ctx.fillText(
+      [opts.subtitle, opts.handle?.trim()].filter(Boolean).join(' · '),
+      winX + 2,
+      footY + 15,
+    )
+  } else if (opts.handle?.trim()) {
+    ctx.font = '600 13px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = 'rgba(236, 236, 241, 0.72)'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(opts.handle.trim().slice(0, 40), winX + 4, footY)
+  }
+
+  if (opts.showWatermark) {
+    ctx.font = '600 13px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = theme === 'gallery' ? 'rgba(24, 24, 31, 0.52)' : 'rgba(236, 236, 241, 0.58)'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('▓▒░ ASCII STUDIO · asciipro.vercel.app', winX + winW - 4, footY)
+  }
+}
+
 export function exportTerminalCard(
   grid: Grid,
   s: Settings,
@@ -201,125 +503,124 @@ export function exportTerminalCard(
   stamps?: Map<string, { char: string; color?: string }>,
 ): Promise<Blob> {
   const art = renderExportCanvas(grid, s, 2, time, src, maskCanvas, maskInvert, stamps)
-  const w = opts.aspect === '1:1' ? 1200 : 1600
-  const h = opts.aspect === '1:1' ? 1200 : 900
   const c = document.createElement('canvas')
-  c.width = w
-  c.height = h
-  const ctx = c.getContext('2d')
-  if (!ctx) throw new Error('Canvas 2D unavailable')
-
-  // Ambient studio backdrop with subtle warm/cool glow
-  const baseGrad = ctx.createLinearGradient(0, 0, w, h)
-  baseGrad.addColorStop(0, '#07070d')
-  baseGrad.addColorStop(0.5, '#0c0d18')
-  baseGrad.addColorStop(1, '#05050a')
-  ctx.fillStyle = baseGrad
-  ctx.fillRect(0, 0, w, h)
-
-  const glow1 = ctx.createRadialGradient(w * 0.18, h * 0.14, 20, w * 0.18, h * 0.14, w * 0.55)
-  glow1.addColorStop(0, 'rgba(242, 101, 34, 0.22)')
-  glow1.addColorStop(1, 'rgba(242, 101, 34, 0)')
-  ctx.fillStyle = glow1
-  ctx.fillRect(0, 0, w, h)
-
-  const glow2 = ctx.createRadialGradient(w * 0.84, h * 0.86, 20, w * 0.84, h * 0.86, w * 0.52)
-  glow2.addColorStop(0, 'rgba(5, 217, 232, 0.16)')
-  glow2.addColorStop(1, 'rgba(5, 217, 232, 0)')
-  ctx.fillStyle = glow2
-  ctx.fillRect(0, 0, w, h)
-
-  // Window geometry
-  const padX = Math.round(w * 0.065)
-  const padY = Math.round(h * 0.075)
-  const winX = padX
-  const winY = padY
-  const winW = w - padX * 2
-  const winH = h - padY * 2 - (opts.showWatermark ? 26 : 0)
-  const headerH = 48
-  const radius = 18
-
-  // Deep elevation shadow
-  ctx.save()
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)'
-  ctx.shadowBlur = 54
-  ctx.shadowOffsetY = 24
-  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
-  ctx.fillStyle = sanitizeExportColor(s.bg, '#040406')
-  ctx.fill()
-  ctx.restore()
-
-  // Clip everything inside window rounded frame
-  ctx.save()
-  drawRoundedRectPath(ctx, winX, winY, winW, winH, radius)
-  ctx.clip()
-
-  // Terminal background
-  ctx.fillStyle = sanitizeExportColor(s.bg, '#040406')
-  ctx.fillRect(winX, winY, winW, winH)
-
-  // Header bar
-  ctx.fillStyle = '#12131d'
-  ctx.fillRect(winX, winY, winW, headerH)
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
-  ctx.fillRect(winX, winY + headerH - 1, winW, 1)
-
-  // macOS traffic-light dots
-  const dotY = winY + headerH / 2
-  const dots = ['#ff5f56', '#ffbd2e', '#27c93f']
-  dots.forEach((col, i) => {
-    ctx.beginPath()
-    ctx.arc(winX + 24 + i * 22, dotY, 6.5, 0, Math.PI * 2)
-    ctx.fillStyle = col
-    ctx.fill()
-  })
-
-  // Header title & subtitle
-  ctx.font = '600 14px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
-  ctx.fillStyle = '#d4d6e6'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(opts.title.slice(0, 56), winX + winW / 2, dotY)
-
-  ctx.font = '500 12px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
-  ctx.fillStyle = '#8b90aa'
-  ctx.textAlign = 'right'
-  ctx.fillText(opts.subtitle.slice(0, 36), winX + winW - 22, dotY)
-
-  // Fit ASCII artwork cleanly inside content area
-  const bodyX = winX + 18
-  const bodyY = winY + headerH + 16
-  const bodyW = winW - 36
-  const bodyH = winH - headerH - 32
-  const scale = Math.min(bodyW / art.width, bodyH / art.height)
-  const dw = art.width * scale
-  const dh = art.height * scale
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(art, bodyX + (bodyW - dw) / 2, bodyY + (bodyH - dh) / 2, dw, dh)
-  ctx.restore()
-
-  // Outer crisp hairline border
-  drawRoundedRectPath(ctx, winX + 0.5, winY + 0.5, winW - 1, winH - 1, radius)
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)'
-  ctx.lineWidth = 1.5
-  ctx.stroke()
-
-  // Optional clean subtle footer attribution
-  if (opts.showWatermark) {
-    ctx.font = '600 13px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace'
-    ctx.fillStyle = 'rgba(236, 236, 241, 0.58)'
-    ctx.textAlign = 'right'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('▓▒░ ASCII STUDIO · asciipro.vercel.app', winX + winW - 4, winY + winH + 22)
-  }
-
+  drawShowcaseCardToCanvas(c, art, s.bg, opts)
   return new Promise((resolve, reject) => {
     c.toBlob((b) => (b ? resolve(b) : reject(new Error('Terminal card export failed'))), 'image/png')
   })
 }
 
-/** Animated GIF: re-render the grid across `frames` time steps, yielding between frames for smooth INP. */
+/**
+ * Render a 4-Style Viral Contact Sheet (2x2 gallery poster, 1600x1140 PNG) comparing
+ * the current active style alongside 3 contrasting iconic styles from the same source image.
+ */
+export async function exportContactSheet(
+  src: HTMLCanvasElement,
+  baseSettings: Settings,
+  modeLabels: Record<string, string>,
+  sourceTitle: string,
+  showWatermark = false,
+): Promise<Blob> {
+  const candidates: ModeId[] = [baseSettings.mode, 'matrix-rain', 'thermal', 'dither', 'braille-dense', 'cyberterminal']
+  const picked: ModeId[] = []
+  for (const m of candidates) {
+    if (!picked.includes(m)) picked.push(m)
+    if (picked.length === 4) break
+  }
+
+  const W = 1600
+  const H = 1140
+  const out = document.createElement('canvas')
+  out.width = W
+  out.height = H
+  const ctx = out.getContext('2d')
+  if (!ctx) throw new Error('Canvas 2D unavailable')
+
+  // Gallery backdrop
+  const bg = ctx.createLinearGradient(0, 0, W, H)
+  bg.addColorStop(0, '#06060b')
+  bg.addColorStop(1, '#0d0d17')
+  ctx.fillStyle = bg
+  ctx.fillRect(0, 0, W, H)
+
+  // Header bar
+  ctx.font = '700 22px "Space Grotesk", Inter, system-ui, sans-serif'
+  ctx.fillStyle = '#f2f2f7'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  ctx.fillText(`▓▒░ ${sourceTitle.slice(0, 40)} — 4-Style Matrix`, 48, 46)
+
+  ctx.font = '500 13px "JetBrains Mono", ui-monospace, Menlo, monospace'
+  ctx.fillStyle = '#8b90aa'
+  ctx.textAlign = 'right'
+  ctx.fillText(showWatermark ? 'ASCII STUDIO · asciipro.vercel.app' : `${baseSettings.cols} cols · 4× Live Styles`, W - 48, 46)
+
+  const gap = 24
+  const padX = 48
+  const topY = 86
+  const cellW = Math.floor((W - padX * 2 - gap) / 2)
+  const cellH = Math.floor((H - topY - 48 - gap) / 2)
+  const aspect = src.width / Math.max(1, src.height)
+
+  for (let i = 0; i < picked.length; i++) {
+    const mode = picked[i]
+    const s = cloneSettings(baseSettings)
+    s.mode = mode
+    s.cols = Math.min(160, baseSettings.cols)
+    const dims = sampleDims(s.cols, aspect, mode)
+    const warp = WARP_MODES[mode] ?? null
+    const grid = sampleGrid(src, src.width, src.height, dims.cols, dims.rows, {
+      brightness: s.brightness,
+      contrast: s.contrast,
+      saturation: s.saturation,
+      gamma: s.gamma,
+      invert: s.invert,
+    }, warp, 0.6, s.lut)
+    applyLightingToGrid(grid, s)
+    const tileCanvas = renderExportCanvas(grid, s, 1, 0, src)
+
+    const col = i % 2
+    const row = Math.floor(i / 2)
+    const x = padX + col * (cellW + gap)
+    const y = topY + row * (cellH + gap)
+
+    // Tile frame
+    ctx.save()
+    drawRoundedRectPath(ctx, x, y, cellW, cellH, 14)
+    ctx.fillStyle = '#090910'
+    ctx.fill()
+    ctx.clip()
+
+    const imgH = cellH - 38
+    const sc = Math.min((cellW - 16) / tileCanvas.width, (imgH - 12) / tileCanvas.height)
+    const dw = tileCanvas.width * sc
+    const dh = tileCanvas.height * sc
+    ctx.drawImage(tileCanvas, x + (cellW - dw) / 2, y + 8 + (imgH - dh) / 2, dw, dh)
+
+    // Caption bar
+    ctx.fillStyle = '#11111c'
+    ctx.fillRect(x, y + cellH - 34, cellW, 34)
+    ctx.font = '600 13px "JetBrains Mono", ui-monospace, Menlo, monospace'
+    ctx.fillStyle = i === 0 ? '#f26522' : '#d8dae8'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(`${i + 1}. ${modeLabels[mode] ?? mode}`, x + 14, y + cellH - 17)
+    ctx.restore()
+
+    drawRoundedRectPath(ctx, x + 0.5, y + 0.5, cellW - 1, cellH - 1, 14)
+    ctx.strokeStyle = i === 0 ? 'rgba(242, 101, 34, 0.55)' : 'rgba(255, 255, 255, 0.12)'
+    ctx.lineWidth = 1.5
+    ctx.stroke()
+
+    await yieldToMain()
+  }
+
+  return new Promise((resolve, reject) => {
+    out.toBlob((b) => (b ? resolve(b) : reject(new Error('Contact sheet export failed'))), 'image/png')
+  })
+}
+
+/** Animated GIF: re-render the grid across `frames` time steps (including Living Motion!), yielding between frames for smooth INP. */
 export async function exportGIF(
   grid: Grid,
   s: Settings,
@@ -330,10 +631,15 @@ export async function exportGIF(
   maskInvert = false,
   stamps?: Map<string, { char: string; color?: string }>,
   onProgress?: (frame: number, total: number) => void,
+  livingMotion: LivingMotionMode = 'off',
 ): Promise<Blob> {
   const gif = GIFEncoder()
   for (let f = 0; f < frames; f++) {
-    const c = renderExportCanvas(grid, s, 1, f / s.fps, src, maskCanvas, maskInvert, stamps)
+    const t = f / Math.max(8, Math.min(24, s.fps))
+    const c = renderExportCanvas(grid, s, 1, t, src, maskCanvas, maskInvert, stamps)
+    if (livingMotion !== 'off') {
+      applyLivingMotion(c, livingMotion, t * 2.2)
+    }
     const ctx = c.getContext('2d')
     if (!ctx) throw new Error('Canvas 2D unavailable')
     const data = ctx.getImageData(0, 0, c.width, c.height).data
